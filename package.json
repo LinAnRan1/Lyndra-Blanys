@@ -1,7 +1,7 @@
 {
   "name": "lyndra-blanys",
   "type": "module",
-  "version": "0.0.3",
+  "version": "0.0.2",
   "description": "Lyndrā-Blanys — a WebSockets-based TypeScript/Node library for the WhatsApp Web multi-device API, built on Baileys 7.0.0-rc14.",
   "keywords": [
     "automation",
