@@ -71,10 +71,11 @@ try {
     content = content.replace(longToNumberRegex, longToNumberHelper)
   }
 
-  const longPattern = /([ \t]+d\.(\w+) = )o\.longs === String \? \$util\.Long\.prototype\.toString\.call\(m\.\2\) : o\.longs === Number \? new \$util\.LongBits\(m\.\2\.low >>> 0, m\.\2\.high >>> 0\)\.toNumber\((true)?\) : m\.\2;/g
-  content = content.replace(longPattern, (_match, prefix, field, unsignedFlag) => {
+  // protobufjs-cli 2.x emits the aliases $String and $Number, older versions the bare globals
+  const longPattern = /([ \t]+d\.(\w+) = )o\.longs === (\$?String) \? \$util\.Long\.prototype\.toString\.call\(m\.\2\) : o\.longs === (\$?Number) \? new \$util\.LongBits\(m\.\2\.low >>> 0, m\.\2\.high >>> 0\)\.toNumber\((true)?\) : m\.\2;/g
+  content = content.replace(longPattern, (_match, prefix, field, stringAlias, numberAlias, unsignedFlag) => {
     const unsignedArg = unsignedFlag ? ', true' : ''
-    return `${prefix}o.longs === String ? longToString(m.${field}${unsignedArg}) : o.longs === Number ? longToNumber(m.${field}${unsignedArg}) : m.${field};`
+    return `${prefix}o.longs === ${stringAlias} ? longToString(m.${field}${unsignedArg}) : o.longs === ${numberAlias} ? longToNumber(m.${field}${unsignedArg}) : m.${field};`
   })
 
   writeFileSync(filePath, content, 'utf8')

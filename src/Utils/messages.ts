@@ -31,6 +31,7 @@ import { WAMessageStatus, WAProto } from '../Types'
 import { isJidGroup, isJidNewsletter, isJidStatusBroadcast, jidNormalizedUser } from '../WABinary'
 import { sha256 } from './crypto'
 import { generateMessageIDV2, getKeyAuthor, unixTimestampSeconds } from './generics'
+import { ensureVoiceNoteMedia, VOICE_NOTE_MIMETYPE } from './voice-note.js'
 import type { ILogger } from './logger'
 import {
 	downloadContentFromMessage,
@@ -167,6 +168,15 @@ export const prepareWAMessageMedia = async (
 		uploadData.fileName = 'file'
 	}
 
+	if (mediaType === 'audio' && uploadData.ptt === true && (uploadData as any).convertVoiceNote !== false) {
+		const before = uploadData.media
+		uploadData.media = (await ensureVoiceNoteMedia(before as any, { logger, options: options.options })) as any
+		if (uploadData.media !== before) {
+			uploadData.mimetype = VOICE_NOTE_MIMETYPE
+		}
+	}
+	delete (uploadData as any).convertVoiceNote
+
 	if (!uploadData.mimetype) {
 		uploadData.mimetype = MIMETYPE_MAP[mediaType]
 	}
@@ -236,10 +246,14 @@ export const prepareWAMessageMedia = async (
 	const requiresDurationComputation = mediaType === 'audio' && typeof uploadData.seconds === 'undefined'
 	const requiresThumbnailComputation =
 		(mediaType === 'image' || mediaType === 'video') && typeof uploadData['jpegThumbnail'] === 'undefined'
+	// a video also needs its size and length, even when the caller already gave a thumbnail
+	const requiresVideoMetadataComputation =
+		mediaType === 'video' && (uploadData.width == null || uploadData.height == null || uploadData.seconds == null)
 	const requiresWaveformProcessing =
 		mediaType === 'audio' && uploadData.ptt === true && typeof uploadData.waveform === 'undefined'
 	const requiresAudioBackground = options.backgroundColor != null && mediaType === 'audio' && uploadData.ptt === true
-	const requiresOriginalForSomeProcessing = requiresDurationComputation || requiresThumbnailComputation
+	const requiresOriginalForSomeProcessing =
+		requiresDurationComputation || requiresThumbnailComputation || requiresVideoMetadataComputation
 	const { mediaKey, encFilePath, originalFilePath, fileEncSha256, fileSha256, fileLength } = await encryptedStream(
 		uploadData.media,
 		options.mediaTypeOverride || mediaType,
@@ -269,17 +283,24 @@ export const prepareWAMessageMedia = async (
 			}
 
 			try {
-				if (requiresThumbnailComputation) {
-					const { thumbnail, originalImageDimensions } = await generateThumbnail(
+				if (requiresThumbnailComputation || requiresVideoMetadataComputation) {
+					const { thumbnail, originalImageDimensions, duration } = await generateThumbnail(
 						originalFilePath!,
 						mediaType as 'image' | 'video',
 						options
 					)
-					uploadData.jpegThumbnail = thumbnail
-					if (!uploadData.width && originalImageDimensions) {
-						uploadData.width = originalImageDimensions.width
-						uploadData.height = originalImageDimensions.height
+					if (requiresThumbnailComputation && thumbnail) {
+						uploadData.jpegThumbnail = thumbnail
+					}
+
+					if (originalImageDimensions) {
+						uploadData.width ??= originalImageDimensions.width
+						uploadData.height ??= originalImageDimensions.height
 						logger?.debug('set dimensions')
+					}
+
+					if (uploadData.seconds == null && typeof duration === 'number') {
+						uploadData.seconds = Math.round(duration)
 					}
 
 					logger?.debug('generated thumbnail')
@@ -642,7 +663,7 @@ export const generateWAMessageContent = async (
 		const pollCreationMessage = {
 			name: message.poll.name,
 			selectableOptionsCount: message.poll.selectableCount,
-			options: message.poll.values.map(optionName => ({ optionName }))
+			options: message.poll.values.map(value => ({ optionName: typeof value === 'string' ? value : value.name }))
 		}
 
 		if (message.poll.toAnnouncementGroup) {
@@ -840,7 +861,8 @@ export const generateWAMessageContent = async (
 		'interactiveButtons' in message ||
 		'eventMessage' in message ||
 		'pollResultMessage' in message ||
-		'groupStatusMessage' in message
+		'groupStatusMessage' in message ||
+		'audioSticker' in message
 	) {
 		throw new Boom('Dugong message types must be sent through sendMessage', { statusCode: 400 })
 	} else {
@@ -1178,6 +1200,11 @@ export function getAggregateVotesInPollMessage(
 				name: opt.optionName || '',
 				voters: []
 			}
+			// photo poll options carry their own hash; a vote may name the option by it
+			if (opt.optionHash) {
+				acc[Buffer.from(opt.optionHash, 'hex').toString()] = acc[hash]!
+			}
+
 			return acc
 		},
 		{} as { [_: string]: VoteAggregation }
@@ -1204,7 +1231,8 @@ export function getAggregateVotesInPollMessage(
 		}
 	}
 
-	return Object.values(voteHashMap)
+	// a photo poll option is reachable by two keys: list it once
+	return [...new Set(Object.values(voteHashMap))]
 }
 
 type ResponseAggregation = {

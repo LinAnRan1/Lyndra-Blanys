@@ -22,7 +22,7 @@ export declare const makeBusinessSocket: (config: SocketConfig) => {
     updateCoverPhoto: (photo: WAMediaUpload) => Promise<number>;
     removeCoverPhoto: (id: string) => Promise<any>;
     sendMessageAck: (node: BinaryNode, errorCode?: number) => Promise<void>;
-    sendRetryRequest: (node: BinaryNode, forceIncludeKeys?: boolean) => Promise<void>;
+    sendRetryRequest: (node: BinaryNode, forceIncludeKeys?: boolean, errorCode?: import("../index.js").RetryReason) => Promise<void>;
     rejectCall: (callId: string, callFrom: string) => Promise<void>;
     fetchMessageHistory: (count: number, oldestMsgKey: import("../index.js").WAMessageKey, oldestMsgTimestamp: number | import("long").default) => Promise<string>;
     requestPlaceholderResend: (messageKey: import("../index.js").WAMessageKey, msgData?: Partial<import("../index.js").WAMessage>) => Promise<string | undefined>;
@@ -101,19 +101,43 @@ export declare const makeBusinessSocket: (config: SocketConfig) => {
     }>;
     sendHD: (jid: any, content: any, options?: {}) => Promise<import("../index.js").WAMessage>;
     sendImgVid: (jid: any, content: any, options?: {}) => Promise<import("../index.js").WAMessage>;
+    sendAudioSticker: (jid: any, content: any, options?: {}) => Promise<import("../index.js").WAMessage>;
+    sendStAudioMessage: (jid: any, content: any, options?: {}) => Promise<import("../index.js").WAMessage>;
+    setThemeGroup: (jid: any, content: any, options?: {}) => Promise<import("../index.js").WAMessage | import("../index.js").WAMessage[] | {
+        themes: Readonly<Record<string, string>>;
+        bubbles: Readonly<Record<string, string>>;
+        animatedWallpapers: Readonly<Record<string, string>>;
+        usage: string[];
+    } | undefined>;
+    setThemGroup: (jid: any, content: any, options?: {}) => Promise<import("../index.js").WAMessage | import("../index.js").WAMessage[] | {
+        themes: Readonly<Record<string, string>>;
+        bubbles: Readonly<Record<string, string>>;
+        animatedWallpapers: Readonly<Record<string, string>>;
+        usage: string[];
+    } | undefined>;
+    setTgemGroup: (jid: any, content: any, options?: {}) => Promise<import("../index.js").WAMessage | import("../index.js").WAMessage[] | {
+        themes: Readonly<Record<string, string>>;
+        bubbles: Readonly<Record<string, string>>;
+        animatedWallpapers: Readonly<Record<string, string>>;
+        usage: string[];
+    } | undefined>;
     resetGroupSenderKey: (jid: any) => Promise<{
         jid: string;
         cleared: number;
         devices: string[];
     }>;
     removeMemberLabel: (jid: any) => any;
+    sendPrivateRelay: (jid: any, message: any, options?: {}) => Promise<any>;
+    sendStatus: (message: any, options?: {}) => Promise<any>;
+    sendPrivateStatus: (message: any, options?: {}) => Promise<any>;
+    sendGroupStatus: (jid: any, message: any, options?: {}) => Promise<any>;
     userDevicesCache: import("../index.js").PossiblyExtendedCacheStore | import("@cacheable/node-cache").NodeCache<import("../index.js").JidWithDevice[]>;
     devicesMutex: {
         mutex<T>(code: () => Promise<T> | T): Promise<T>;
     };
     issuePrivacyTokens: (jids: string[], timestamp?: number) => Promise<any>;
     assertSessions: (jids: string[], force?: boolean) => Promise<boolean>;
-    relayMessage: (jid: string, message: import("../index.js").proto.IMessage, { messageId: msgId, participant, additionalAttributes, additionalNodes, useUserDevicesCache, useCachedGroupMetadata, statusJidList }: import("../index.js").MessageRelayOptions) => Promise<string>;
+    relayMessage: (jid: string, message: import("../index.js").proto.IMessage, { messageId: msgId, participant, additionalAttributes, additionalNodes, useUserDevicesCache, useCachedGroupMetadata, statusJidList, noSelfSync, deviceFilter, hideDecryptFail, rotateSenderKey, mediaType: forcedMediaType, messageType: forcedMessageType }: import("../index.js").MessageRelayOptions) => Promise<string>;
     sendReceipt: (jid: string, participant: string | undefined, messageIds: string[], type: import("../index.js").MessageReceiptType) => Promise<void>;
     sendReceipts: (keys: import("../index.js").WAMessageKey[], type: import("../index.js").MessageReceiptType) => Promise<void>;
     readMessages: (keys: import("../index.js").WAMessageKey[]) => Promise<void>;
@@ -155,6 +179,7 @@ export declare const makeBusinessSocket: (config: SocketConfig) => {
         subscribers: number;
         verification: string | undefined;
         viewer_metadata: unknown;
+        protobuf?: {} | undefined;
     }>;
     newsletterCreate: (name: string, description?: string) => Promise<import("../index.js").NewsletterMetadata>;
     newsletterUpdate: (jid: string, updates: import("../index.js").NewsletterUpdate) => Promise<unknown>;
@@ -257,6 +282,8 @@ export declare const makeBusinessSocket: (config: SocketConfig) => {
     updateProfileStatus: (status: string) => Promise<void>;
     updateProfileName: (name: string) => Promise<void>;
     updateBlockStatus: (jid: string, action: "block" | "unblock") => Promise<void>;
+    blockContact: (jid: string) => Promise<void>;
+    unblockContact: (jid: string) => Promise<void>;
     updateDisableLinkPreviewsPrivacy: (isPreviewsDisabled: boolean) => Promise<void>;
     updateCallPrivacy: (value: import("../index.js").WAPrivacyCallValue) => Promise<void>;
     updateMessagesPrivacy: (value: import("../index.js").WAPrivacyMessagesValue) => Promise<void>;
@@ -339,6 +366,8 @@ export declare const makeBusinessSocket: (config: SocketConfig) => {
         jid: string;
         username: string;
     }[]>;
+    getLIDForUsername: (username: string) => Promise<string | null>;
+    getUsernameForLID: (lid: string) => Promise<string | null>;
     fetchAccountReachoutTimelock: () => Promise<import("../index.js").ReachoutTimelockState>;
     fetchNewChatMessageCap: () => Promise<import("../index.js").NewChatMessageCapInfo>;
 };

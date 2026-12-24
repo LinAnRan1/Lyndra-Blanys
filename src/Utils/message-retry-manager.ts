@@ -60,6 +60,8 @@ export enum RetryReason {
 }
 
 /** Error codes that indicate a MAC failure and require immediate session recreation */
+const MAX_PENDING_PHONE_REQUESTS = 1024
+
 const MAC_ERROR_CODES = new Set([RetryReason.SignalErrorInvalidMessage, RetryReason.SignalErrorBadMac])
 
 export class MessageRetryManager {
@@ -77,10 +79,12 @@ export class MessageRetryManager {
 	})
 	private messageKeyIndex = new Map<string, string>()
 	private sessionRecreateHistory = new LRUCache<string, number>({
+		max: 10000,
 		ttl: RECREATE_SESSION_TIMEOUT * 2,
 		ttlAutopurge: true
 	})
 	private retryCounters = new LRUCache<string, number>({
+		max: 20000,
 		ttl: 15 * 60 * 1000,
 		ttlAutopurge: true,
 		updateAgeOnGet: true
@@ -262,6 +266,12 @@ export class MessageRetryManager {
 	schedulePhoneRequest(messageId: string, callback: () => void, delay: number = PHONE_REQUEST_DELAY): void {
 		// Cancel any existing request for this message
 		this.cancelPendingPhoneRequest(messageId)
+
+		// a flood of undecryptable messages must not queue timers without a limit: the oldest request is dropped
+		const pendingIds = Object.keys(this.pendingPhoneRequests)
+		if (pendingIds.length >= MAX_PENDING_PHONE_REQUESTS) {
+			this.cancelPendingPhoneRequest(pendingIds[0]!)
+		}
 
 		this.pendingPhoneRequests[messageId] = setTimeout(() => {
 			delete this.pendingPhoneRequests[messageId]

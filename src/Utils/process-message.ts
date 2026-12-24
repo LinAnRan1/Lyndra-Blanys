@@ -116,6 +116,20 @@ async function storeTcTokensFromHistorySync(
 }
 
 /** Cleans a received message to further processing */
+/**
+ * The key to put in a placeholder-resend request to the phone: no device/agent in the JIDs, and no
+ * participant for your own messages or one-to-one chats (the phone does not store those with one).
+ */
+export const buildPlaceholderResendKey = (messageKey: WAMessageKey, meId: string, meLid: string): WAMessageKey => {
+	const key: WAMessageKey = { remoteJid: messageKey.remoteJid, fromMe: messageKey.fromMe, id: messageKey.id, participant: messageKey.participant }
+	cleanMessage({ key } as WAMessage, meId, meLid)
+	if (key.fromMe || !messageKey.participant) {
+		delete key.participant
+	}
+
+	return key
+}
+
 export const cleanMessage = (message: WAMessage, meId: string, meLid: string) => {
 	// ensure remoteJid and participant doesn't have device or agent in it
 	if (isHostedPnUser(message.key.remoteJid!) || isHostedLidUser(message.key.remoteJid!)) {

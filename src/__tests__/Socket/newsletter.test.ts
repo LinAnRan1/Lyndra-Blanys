@@ -110,10 +110,13 @@ describe('newsletterMultipleFollow', () => {
 
 		expect(mockExecuteWMexQuery).toHaveBeenCalledWith(
 			{
-				input: { key: 'invite-key', type: 'INVITE', view_role: 'GUEST' },
-				fetch_viewer_metadata: true,
+				fetch_creation_time: true,
 				fetch_full_image: true,
-				fetch_creation_time: true
+				fetch_viewer_metadata: true,
+				fetch_pinned_messages: false,
+				fetch_status_metadata: false,
+				fetch_wamo_sub: false,
+				input: { key: 'invite-key', type: 'INVITE' }
 			},
 			QueryIds.METADATA,
 			XWAPaths.xwa2_newsletter_metadata,

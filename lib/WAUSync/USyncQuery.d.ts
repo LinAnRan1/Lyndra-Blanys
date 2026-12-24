@@ -24,6 +24,11 @@ export declare class USyncQuery {
     withStatusProtocol(): this;
     withDisappearingModeProtocol(): this;
     withBotProfileProtocol(): this;
+    withBusinessProtocol(profileVersion?: string): this;
+    withPictureProtocol(type?: 'image' | 'preview'): this;
+    withFeatureProtocol(features?: readonly string[]): this;
+    withTextStatusProtocol(): this;
+    withSidelistProtocol(lidAddressing?: boolean): this;
     withLIDProtocol(): this;
     withUsernameProtocol(): this;
 }

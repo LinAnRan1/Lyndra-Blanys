@@ -1,5 +1,6 @@
 import { proto } from '../../WAProto/index.js'
 import type { LIDMappingStore } from '../Signal/lid-mapping'
+import type { UsernameMappingStore } from '../Signal/username-mapping.js'
 
 type DecryptGroupSignalOpts = {
 	group: string
@@ -69,6 +70,8 @@ export type SignalRepository = {
 	}>
 	getSenderKeyDistributionMessage(opts: GetSenderKeyDistributionMessageOpts): Promise<Uint8Array>
 	hasSenderKey(opts: GetSenderKeyDistributionMessageOpts): Promise<boolean>
+	/** forget our sender key (and who has it) for a group, the next group send creates and distributes a new one */
+	rotateSenderKey(opts: GetSenderKeyDistributionMessageOpts): Promise<void>
 	getSessionInfo(jid: string): Promise<{ baseKey: Uint8Array; registrationId: number } | null>
 	injectE2ESession(opts: E2ESessionOpts): Promise<void>
 	validateSession(jid: string): Promise<{ exists: boolean; reason?: string }>
@@ -81,5 +84,6 @@ export type SignalRepository = {
 // Optimized repository with pre-loaded LID mapping store
 export interface SignalRepositoryWithLIDStore extends SignalRepository {
 	lidMapping: LIDMappingStore
+	usernameMapping: UsernameMappingStore
 	close?: () => void
 }

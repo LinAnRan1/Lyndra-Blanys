@@ -13,6 +13,7 @@ Lyndrā-Blanys does not claim any of this third-party work as original.
 | Elaina feature set (newsletter admin/status tools, auth stores, in-memory store, HTML apps, A2UI/Bloks, scheduled messages, split payments, status stickers, username system, voice recognition, pairing improvements, sender-key and account-health tools, extra message content kinds) | `src/MessageBuilder/*`, `src/Store/*`, `src/Utils/*`, `src/Socket/*-extended.js` | `@rexxhayanasi/elaina-baileys` 1.4.8 by rexxhayanasi (MIT), which itself builds on the ItsLia lineage |
 | VoIP calling stack | `src/VoIP/` | Derived from ShellTear's `baileys-caller`, ported to ESM by the Elaina project and carried here |
 | WhatsApp Web VoIP resources (`whatsapp.wasm`, `loader.js`, `worker-modules.js`) | `src/assets/wasm/` | WhatsApp Web's own engine, vendored unmodified; checksums are in the README next to them |
+| Protocol buffer schema (`WAProto/WAProto.proto`) | `WAProto/` | Updated from the WPPConnect WA-Proto schema (Apache-2.0), merged with the definitions this project already carried; the Apache-2.0 text is in `WAProto/LICENSE` |
 
 ## What was deliberately not ported
 

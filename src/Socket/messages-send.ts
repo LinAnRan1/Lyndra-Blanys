@@ -8,12 +8,15 @@ import {
 	WA_DEFAULT_EPHEMERAL
 } from '../Defaults'
 import { hasValidAlbumMedia } from '../Utils/messages-extra.js'
+import { getNativeFlowName } from '../Utils/native-flow.js'
 import type {
 	AnyMessageContent,
 	MediaConnInfo,
 	MessageReceiptType,
+	DeviceFilter,
 	MessageRelayOptions,
 	MiscMessageGenerationOptions,
+	PollOptionValue,
 	SocketConfig,
 	WAMessage,
 	WAMessageContent,
@@ -35,6 +38,7 @@ import {
 	generateParticipantHashV2,
 	generateWAMessage,
 	generateWAMessageFromContent,
+	getPollOptionHash,
 	getStatusCodeForMediaRetry,
 	getUrlFromDirectPath,
 	getWAUploadToServer,
@@ -136,7 +140,7 @@ export const getButtonType = (message: proto.IMessage): string | null => {
 	if (!im?.nativeFlowMessage) return null
 
 	const btnName = im.nativeFlowMessage?.buttons?.[0]?.name
-	if (btnName && NATIVE_FLOW_BUTTON_MAP[btnName]) {
+	if (btnName && Object.prototype.hasOwnProperty.call(NATIVE_FLOW_BUTTON_MAP, btnName) && NATIVE_FLOW_BUTTON_MAP[btnName]) {
 		return NATIVE_FLOW_BUTTON_MAP[btnName]!
 	}
 
@@ -244,8 +248,23 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 	let mediaConn: Promise<MediaConnInfo> | undefined
 	/** Per-socket media host; updated whenever media_conn is fetched. Defaults to the public WhatsApp host. */
 	let mediaHost: string = DEF_MEDIA_HOST
+	// a media_conn request that rejected must not poison every later refresh: drop it and fetch again
+	const safeAwaitMediaConn = async (): Promise<MediaConnInfo | undefined> => {
+		if (!mediaConn) {
+			return undefined
+		}
+
+		try {
+			return await mediaConn
+		} catch (error) {
+			logger.warn({ error }, 'previous media_conn fetch failed, will retry')
+			mediaConn = undefined
+			return undefined
+		}
+	}
+
 	const refreshMediaConn = async (forceGet = false): Promise<MediaConnInfo> => {
-		const media = await mediaConn
+		const media = await safeAwaitMediaConn()
 		if (!media || forceGet || new Date().getTime() - media.fetchDate.getTime() > media.ttl * 1000) {
 			mediaConn = (async () => {
 				const result = await query({
@@ -716,6 +735,23 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 		return { nodes, shouldIncludeDeviceIdentity }
 	}
 
+	/** keep only the devices a DeviceFilter allows */
+	const applyDeviceFilter = (list: DeviceWithJid[], filter?: DeviceFilter): DeviceWithJid[] => {
+		if (!filter) return list
+		const targets = (filter.target || [])
+			.map(t => jidDecode(t))
+			.filter((d): d is NonNullable<typeof d> => !!d)
+		const hits = (d: DeviceWithJid) =>
+			targets.some(t => t.user === d.user && (t.device === undefined || t.device === (d.device || 0)))
+		return list.filter(d => {
+			if (filter.mode === 'include' && !hits(d)) return false
+			if (filter.mode === 'exclude' && hits(d)) return false
+			if (filter.deviceMode === 'primary' && (d.device || 0) !== 0) return false
+			if (filter.deviceMode === 'secondary' && (d.device || 0) === 0) return false
+			return true
+		})
+	}
+
 	const relayMessage = async (
 		jid: string,
 		message: proto.IMessage,
@@ -726,7 +762,13 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 			additionalNodes,
 			useUserDevicesCache,
 			useCachedGroupMetadata,
-			statusJidList
+			statusJidList,
+			noSelfSync,
+			deviceFilter,
+			hideDecryptFail,
+			rotateSenderKey,
+			mediaType: forcedMediaType,
+			messageType: forcedMessageType
 		}: MessageRelayOptions
 	) => {
 		const meId = assertMeId(authState.creds)
@@ -753,6 +795,7 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 
 		const participants: BinaryNode[] = []
 		const destinationJid = !isStatus ? finalJid : statusJid
+
 		const binaryNodeContent: BinaryNode[] = []
 		const devices: DeviceWithJid[] = []
 		let reportingMessage: proto.IMessage | undefined
@@ -783,8 +826,10 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 		await authState.keys.transaction(async () => {
 			// A group status wraps the real media inside groupStatusMessageV2, so the
 			// media type has to be read from the inner message or the stanza is sent without it.
-			const mediaType = getMediaType(
-				message.groupStatusMessageV2 ? (normalizeMessageContent(message) ?? message) : message
+			const mediaType = forcedMediaType ?? getMediaType(
+				message.groupStatusMessageV2 || message.audioStickerMessage
+					? (normalizeMessageContent(message) ?? message)
+					: message
 			)
 			if (mediaType) {
 				extraAttrs['mediatype'] = mediaType
@@ -803,7 +848,7 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 					attrs: {
 						to: jid,
 						id: msgId,
-						type: getMessageType(message),
+						type: forcedMessageType ?? getMessageType(message),
 						...(additionalAttributes || {})
 					},
 					content: binaryNodeContent
@@ -813,7 +858,11 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 				return
 			}
 
-			if (normalizeMessageContent(message)?.pinInChatMessage || normalizeMessageContent(message)?.reactionMessage) {
+			if (
+				hideDecryptFail ||
+				normalizeMessageContent(message)?.pinInChatMessage ||
+				normalizeMessageContent(message)?.reactionMessage
+			) {
 				extraAttrs['decrypt-fail'] = 'hide' // todo: expand for reactions and other types
 			}
 
@@ -827,6 +876,11 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 			}
 
 			if (isGroupOrStatus && !isRetryResend) {
+				if (rotateSenderKey) {
+					// forget who holds our sender key; the key itself is replaced below once the sender identity is known
+					await authState.keys.set({ 'sender-key-memory': { [destinationJid]: null } })
+				}
+
 				const [groupData, senderKeyMap] = await Promise.all([
 					(async () => {
 						let groupData = useCachedGroupMetadata && cachedGroupMetadata ? await cachedGroupMetadata(jid) : undefined // todo: should we rely on the cache specially if the cache is outdated and the metadata has new fields?
@@ -864,7 +918,7 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 				}
 
 				const additionalDevices = await getUSyncDevices(participantsList, !!useUserDevicesCache, false)
-				devices.push(...additionalDevices)
+				devices.push(...applyDeviceFilter(additionalDevices, deviceFilter))
 
 				if (isGroup) {
 					additionalAttributes = {
@@ -880,6 +934,9 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 
 				const groupAddressingMode = additionalAttributes?.['addressing_mode'] || groupData?.addressingMode || 'lid'
 				const groupSenderIdentity = groupAddressingMode === 'lid' && meLid ? meLid : meId
+				if (rotateSenderKey) {
+					await signalRepository.rotateSenderKey({ group: destinationJid, meId: groupSenderIdentity })
+				}
 
 				let toEncode = patched
 				if (
@@ -1020,6 +1077,16 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 					}
 				}
 
+				if (deviceFilter && !isRetryResend) {
+					const kept = applyDeviceFilter(devices, deviceFilter)
+					if (!kept.length) {
+						throw new Boom('deviceFilter left no devices to send to', { statusCode: 400, data: { jid, deviceFilter } })
+					}
+
+					devices.length = 0
+					devices.push(...kept)
+				}
+
 				const allRecipients: string[] = []
 				const meRecipients: string[] = []
 				const otherRecipients: string[] = []
@@ -1035,6 +1102,19 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 
 					// Check if this is our device (could match either PN or LID user)
 					const isMe = user === mePnUser || user === meLidUser
+
+					// noSelfSync: 1:1 only, leave out our own other devices
+					if (
+						noSelfSync &&
+						isMe &&
+						!isGroup &&
+						!isStatus &&
+						!isRetryResend &&
+						!areJidsSameUser(destinationJid, meId) &&
+						!(meLid && areJidsSameUser(destinationJid, meLid))
+					) {
+						continue
+					}
 
 					if (isMe) {
 						meRecipients.push(jid)
@@ -1143,7 +1223,7 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 				attrs: {
 					id: msgId,
 					to: destinationJid,
-					type: getMessageType(message),
+					type: forcedMessageType ?? getMessageType(message),
 					...(additionalAttributes || {})
 				},
 				content: binaryNodeContent
@@ -1245,7 +1325,9 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 			const hasBizNode =
 				getBinaryNodeFilter(additionalNodes) || (stanza.content as BinaryNode[]).some(node => node.tag === 'biz')
 			if (buttonType && !isNewsletter && !isStatus && !hasBizNode) {
-				;(stanza.content as BinaryNode[]).push(...getAdditionalNode(buttonType))
+				// a plain native flow is named after its first valid button (cta_copy -> cta_copy); `mixed` for carousels or lists that break the rules
+				const flowName = buttonType === 'interactive' ? getNativeFlowName(normalizeMessageContent(message) || message) : undefined
+				;(stanza.content as BinaryNode[]).push(...getAdditionalNode(buttonType, flowName))
 			}
 
 			logger.debug({ msgId }, `sending message to ${participants.length} devices`)
@@ -1429,7 +1511,8 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 		upsertMessage,
 		relayMessage,
 		waUploadToServer,
-		updateMemberLabel
+		updateMemberLabel,
+		signalRepository
 	})
 
 	return {
@@ -1507,6 +1590,11 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 			const mediaContent = content as { hd?: unknown; image?: unknown; video?: unknown }
 			if (mediaContent?.hd && (mediaContent.image || mediaContent.video) && !Array.isArray(jid)) {
 				return sendExtensions.sendHD(jid, content, options)
+			}
+
+			const audioSticker = (content as { audioSticker?: unknown }).audioSticker
+			if (audioSticker && typeof audioSticker === 'object' && !Array.isArray(jid)) {
+				return sendExtensions.sendAudioSticker(jid, audioSticker as Record<string, unknown>, options)
 			}
 
 			if (mediaContent?.image && mediaContent?.video && !Array.isArray(jid)) {
@@ -1590,7 +1678,34 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 						: disappearingMessagesInChat
 				await groupToggleEphemeral(jid, value)
 			} else {
-				const fullMsg = await generateWAMessage(jid, content, {
+				// photo poll: upload each option picture once, the poll keeps only name + hash, the pictures go out as linked messages
+				const pollOptionImages: proto.IMessage[] = []
+				let contentToBuild: AnyMessageContent = content
+				const pollIn = (content as { poll?: { values?: unknown[] } }).poll
+				if (pollIn && Array.isArray(pollIn.values) && pollIn.values.some(v => v && typeof v === 'object' && (v as any).image)) {
+					const values: (string | { name: string; optionHash?: string })[] = []
+					for (const value of pollIn.values as (string | PollOptionValue)[]) {
+						if (typeof value === 'string' || !value?.image) {
+							values.push(value as string)
+							continue
+						}
+
+						if (!value.name) {
+							throw new Boom('Each poll option needs a name', { statusCode: 400 })
+						}
+
+						const prepared = await prepareWAMessageMedia(
+							{ image: value.image },
+							{ upload: waUploadToServer, mediaCache: config.mediaCache, options: config.options, logger, jid }
+						)
+						values.push({ name: value.name, optionHash: getPollOptionHash(value.name, prepared.imageMessage?.fileSha256) })
+						pollOptionImages.push(prepared)
+					}
+
+					contentToBuild = { ...content, poll: { ...(content as any).poll, values } } as AnyMessageContent
+				}
+
+				const fullMsg = await generateWAMessage(jid, contentToBuild, {
 					logger,
 					userJid,
 					getUrlInfo: text =>
@@ -1635,7 +1750,8 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 					additionalNodes.push({
 						tag: 'meta',
 						attrs: {
-							polltype: 'creation'
+							polltype: 'creation',
+							...(pollOptionImages.length ? { contenttype: 'image' } : {})
 						}
 					} as BinaryNode)
 				} else if (isEventMsg) {
@@ -1652,11 +1768,37 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 					useCachedGroupMetadata: options.useCachedGroupMetadata,
 					additionalAttributes,
 					statusJidList: options.statusJidList,
+					noSelfSync: options.noSelfSync,
 					additionalNodes
 				})
 				if (config.emitOwnEvents) {
 					process.nextTick(async () => {
 						await messageMutex.mutex(() => upsertMessage(fullMsg, 'append'))
+					})
+				}
+
+				// photo poll: each option picture is its own message, tied to the poll
+				for (const prepared of pollOptionImages) {
+					const optionMsg = generateWAMessageFromContent(
+						jid,
+						{
+							pollCreationOptionImageMessage: { message: prepared },
+							messageContextInfo: {
+								messageAssociation: {
+									parentMessageKey: fullMsg.key,
+									associationType: proto.MessageAssociation.AssociationType.MEDIA_POLL
+								}
+							}
+						},
+						{ userJid: jidNormalizedUser(userJid), messageId: generateMessageIDV2(userJid) }
+					)
+					await relayMessage(jid, optionMsg.message!, {
+						messageId: optionMsg.key.id!,
+						useCachedGroupMetadata: options.useCachedGroupMetadata,
+						statusJidList: options.statusJidList,
+						noSelfSync: options.noSelfSync,
+						additionalAttributes: {},
+						additionalNodes: [{ tag: 'meta', attrs: { message_association_type: 'media_poll' } } as BinaryNode]
 					})
 				}
 
@@ -1688,6 +1830,7 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 							messageId: albumMsg.key.id!,
 							useCachedGroupMetadata: options.useCachedGroupMetadata,
 							statusJidList: options.statusJidList,
+							noSelfSync: options.noSelfSync,
 							additionalAttributes,
 							additionalNodes
 						})

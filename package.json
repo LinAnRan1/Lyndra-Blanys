@@ -1,7 +1,7 @@
 {
   "name": "lyndra-blanys",
   "type": "module",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Lyndrā-Blanys — a WebSockets-based TypeScript/Node library for the WhatsApp Web multi-device API, built on Baileys 7.0.0-rc14.",
   "keywords": [
     "automation",
@@ -14,10 +14,10 @@
     "whatsapp",
     "whatsapp-api"
   ],
-  "homepage": "https://github.com/LinAnRan1/Lyndra-Blanys",
+  "homepage": "https://github.com/LinAnRan1/lin-baileys",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/LinAnRan1/Lyndra-Blanys.git"
+    "url": "git+https://github.com/LinAnRan1/lin-baileys.git"
   },
   "license": "MIT",
   "author": "Lín Ān Rán",
@@ -189,7 +189,7 @@
     "node": ">=20.0.0"
   },
   "bugs": {
-    "url": "https://github.com/LinAnRan1/Lyndra-Blanys/issues"
+    "url": "https://github.com/LinAnRan1/lin-baileys/issues"
   },
   "module": "lib/index.js",
   "exports": {

@@ -30,9 +30,21 @@ export const makeGroupsSocket = (config: SocketConfig) => {
 			content
 		})
 
-	const groupMetadata = async (jid: string) => {
-		const result = await groupQuery(jid, 'get', [{ tag: 'query', attrs: { request: 'interactive' } }])
-		return extractGroupMetadata(result)
+	// many sends to one group at the same moment (an edit loop, a broadcast) all need the participant list;
+	// they share one in-flight query instead of each asking the server, which ends in `rate-overlimit`
+	const groupMetadataInFlight = new Map<string, Promise<GroupMetadata>>()
+	const groupMetadata = (jid: string): Promise<GroupMetadata> => {
+		const pending = groupMetadataInFlight.get(jid)
+		if (pending) {
+			return pending
+		}
+
+		const request = (async () => {
+			const result = await groupQuery(jid, 'get', [{ tag: 'query', attrs: { request: 'interactive' } }])
+			return extractGroupMetadata(result)
+		})().finally(() => groupMetadataInFlight.delete(jid))
+		groupMetadataInFlight.set(jid, request)
+		return request
 	}
 
 	const groupFetchAllParticipating = async () => {

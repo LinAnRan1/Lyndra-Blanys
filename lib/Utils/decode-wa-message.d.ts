@@ -1,6 +1,7 @@
 import type { WAMessage } from '../Types/index.js';
 import type { SignalRepositoryWithLIDStore } from '../Types/Signal.js';
 import { type BinaryNode } from '../WABinary/index.js';
+import { RetryReason } from './message-retry-manager.js';
 import type { ILogger } from './logger.js';
 export type NewsletterMessageMeta = {
     adminProfile?: {
@@ -27,6 +28,8 @@ export declare const DECRYPTION_RETRY_CONFIG: {
     sessionRecordErrors: string[];
 };
 /** NACK reason codes we send to the server (client → server) */
+/** the retry reason code that tells the sender what went wrong with this decryption */
+export declare const getDecryptionRetryReason: (error: any) => RetryReason;
 export declare const NACK_REASONS: {
     SenderReachoutTimelocked: number;
     ParsingError: number;
@@ -76,6 +79,6 @@ export declare const decryptMessageNode: (stanza: BinaryNode, meId: string, meLi
     fullMessage: WAMessage;
     category: string | undefined;
     author: string;
-    decrypt(): Promise<void>;
+    decrypt(): Promise<RetryReason | undefined>;
 };
 //# sourceMappingURL=decode-wa-message.d.ts.map

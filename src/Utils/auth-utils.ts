@@ -74,7 +74,7 @@ export function makeCacheableSignalKeyStore(
 					const fetched = await store.get(type, idsToFetch)
 					for (const id of idsToFetch) {
 						const item = fetched[id]
-						if (item) {
+						if (item !== undefined && item !== null) {
 							data[id] = item
 							// eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
 							await cache.set(getUniqueId(type, id), item as SignalDataTypeMap[keyof SignalDataTypeMap])
@@ -87,21 +87,31 @@ export function makeCacheableSignalKeyStore(
 		},
 		async set(data) {
 			return cacheMutex.runExclusive(async () => {
+				// the store is written first: if it fails, the cache must not claim the data was saved
+				await store.set(data)
 				let keys = 0
 				for (const type in data) {
 					for (const id in data[type as keyof SignalDataTypeMap]) {
-						await cache.set(getUniqueId(type, id), data[type as keyof SignalDataTypeMap]![id]!)
+						const value = data[type as keyof SignalDataTypeMap]![id]
+						const cacheKey = getUniqueId(type, id)
+						if (value === null || value === undefined) {
+							await cache.del(cacheKey)
+						} else {
+							await cache.set(cacheKey, value)
+						}
+
 						keys += 1
 					}
 				}
 
 				logger?.trace({ keys }, 'updated cache')
-				await store.set(data)
 			})
 		},
 		async clear() {
-			await cache.flushAll()
-			await store.clear?.()
+			return cacheMutex.runExclusive(async () => {
+				await store.clear?.()
+				await cache.flushAll()
+			})
 		}
 	}
 }
@@ -125,6 +135,19 @@ export const addTransactionCapability = (
 
 	// Transaction mutexes with reference counting for cleanup
 	const txMutexes = new Map<string, Mutex>()
+	// reads of missing keys inside a transaction use their own mutex: a transaction key that equals a key type
+	// would otherwise wait on the very mutex its own transaction holds
+	const txReadMutexes = new Map<string, Mutex>()
+	const getTxReadMutex = (key: string): Mutex => {
+		let mutex = txReadMutexes.get(key)
+		if (!mutex) {
+			mutex = new Mutex()
+			txReadMutexes.set(key, mutex)
+		}
+
+		return mutex
+	}
+
 	const txMutexRefCounts = new Map<string, number>()
 
 	// Pre-key manager for specialized operations
@@ -231,7 +254,7 @@ export const addTransactionCapability = (
 				ctx.dbQueries++
 				logger.trace({ type, count: missing.length }, 'fetching missing keys in transaction')
 
-				const fetched = await getTxMutex(type).runExclusive(() => state.get(type, missing))
+				const fetched = await getTxReadMutex(type).runExclusive(() => state.get(type, missing))
 
 				// Update cache
 				ctx.cache[type] = ctx.cache[type] || ({} as any)

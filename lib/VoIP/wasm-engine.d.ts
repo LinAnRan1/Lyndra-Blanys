@@ -1,8 +1,4 @@
 export class WasmEngine {
-    static "__#private@#globalCallbackListeners": Map<any, any>;
-    static "__#private@#globalCallbacksRegistered": boolean;
-    static registerGlobalCallbackListener: (callbackName: any, handler: any) => void;
-    static notifyGlobalCallbackListeners: (callbackName: any, data: any) => void;
     constructor(config?: {});
     initialize: () => Promise<void>;
     isInitialized: () => boolean;
@@ -25,6 +21,24 @@ export class WasmEngine {
     updateIceRtt: (rttMs: any, relayIp: any, relayPort: any) => void;
     startScreenShare: () => any;
     stopScreenShare: () => any;
+    sendReaction: (reaction: any) => any;
+    raiseHand: (raised: any) => any;
+    requestVideoUpgrade: () => any;
+    acceptPeerVideo: (jid: any) => any;
+    setCallVideoMute: (enable: any) => any;
+    videoStreamPause: () => any;
+    videoStreamResume: () => any;
+    broadcastVideoState: () => any;
+    requestPeerMute: (peerJid: any) => any;
+    removeCallParticipant: (peerJid: any) => any;
+    waitingRoomAdmit: (peerJid: any) => any;
+    waitingRoomDeny: (peerJid: any) => any;
+    waitingRoomAdmitAll: () => any;
+    waitingRoomToggleActiveCall: (enabled: any) => any;
+    getCallInfo: () => any;
+    previewCallLink: (token: any, videoEnabled?: boolean, lobbyEntryType?: number, username?: string) => any;
+    joinCallLink: () => any;
+    previewAndJoinCallLink: (token: any, videoEnabled?: boolean, lobbyEntryType?: number, username?: string) => any;
     sendVideoFrame: (frame: any, width: any, height: any, fps: any, format?: number, orientation?: number, useDesktopCapture?: boolean) => boolean;
     releaseVideoFrameBuffer: () => void;
     sendAudioData: (data: any, ptr: any) => void;

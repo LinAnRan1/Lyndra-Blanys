@@ -23,7 +23,7 @@ export class Dugong {
                         hasMediaAttachment: boolean;
                         productMessage: {
                             product: {
-                                productImage: proto.Message.IImageMessage | null | undefined;
+                                productImage: proto.Message.ImageMessage.$Properties | null | undefined;
                                 productId: any;
                                 title: any;
                                 description: any;

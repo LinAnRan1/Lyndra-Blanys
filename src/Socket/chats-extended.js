@@ -263,6 +263,12 @@ export const makeChatsExtensions = ({ query, generateMessageTag, executeWMexQuer
         });
         return readSpamReportResult(node, result);
     };
+    /** same as reportSpam; the flow can be given as `type` (see ReportType) */
+    const reportFlow = async (jid, options = {}) => {
+        const { type, ...rest } = options;
+        const result = await reportSpam(jid, { ...rest, flow: rest.flow ?? type });
+        return { ...result, type: result.flow };
+    };
     const checkAccountHealth = async (jid) => {
         const number = String(jid).split('@')[0].split(':')[0];
         const info = {
@@ -312,6 +318,6 @@ export const makeChatsExtensions = ({ query, generateMessageTag, executeWMexQuer
     return {
         findUserId, getUsername, setUsername, removeUsername, checkUsernameAvailability, setUsernamePin, removeUsernamePin,
         updateTextStatus, fetchTextStatus, fetchAbout, fetchUserNotices, updateUserNoticeStage, fetchOptOutList, updateOptOut,
-        fetchPushSettings, fetchServerLinkPreview, reportSpam, checkAccountHealth
+        fetchPushSettings, fetchServerLinkPreview, reportSpam, reportFlow, checkAccountHealth
     }
 }

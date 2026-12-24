@@ -4,103 +4,147 @@
 
 ### Modded Baileys — Interactive Messages, AI Rich Responses, Albums & More
 
-[![npm version](https://img.shields.io/npm/v/Lyndrā-Blanys?color=CB3837&logo=npm&logoColor=white&style=for-the-badge)](https://www.npmjs.com/package/Lyndrā-Blanys)
-[![npm downloads](https://img.shields.io/npm/dm/Lyndrā-Blanys?color=CB3837&logo=npm&logoColor=white&style=for-the-badge)](https://www.npmjs.com/package/Lyndrā-Blanys)
+[![npm version](https://img.shields.io/npm/v/lyndra-blanys?color=CB3837&logo=npm&logoColor=white&style=for-the-badge)](https://www.npmjs.com/package/lyndra-blanys)
+[![npm downloads](https://img.shields.io/npm/dm/lyndra-blanys?color=CB3837&logo=npm&logoColor=white&style=for-the-badge)](https://www.npmjs.com/package/lyndra-blanys)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=for-the-badge)](LICENSE)
+[![Version](https://img.shields.io/badge/version-0.0.3-8A2BE2?style=for-the-badge)](CHANGELOG.md)
 [![Node](https://img.shields.io/badge/node-%3E%3D20.0.0-339933?logo=node.js&logoColor=white&style=for-the-badge)](https://nodejs.org)
-[![ESM](https://img.shields.io/badge/ESM-only-F7DF1E?logo=javascript&logoColor=black&style=for-the-badge)](#)
+[![ESM + CJS](https://img.shields.io/badge/ESM%20%2B%20CJS-F7DF1E?logo=javascript&logoColor=black&style=for-the-badge)](#)
 
 ---
 
-**A modded build of [WhiskeySockets/Baileys](https://github.com/WhiskeySockets/Baileys)**
-with native support for interactive messages, album messages, unified rich responses, newsletter helpers, status mentions, and additional business/community utilities.
+**A modded build of [WhiskeySockets/Baileys](https://github.com/WhiskeySockets/Baileys) 7.0.0-rc14**
+with native support for interactive messages, album messages, photo polls, unified rich responses, newsletter helpers, status mentions, built-in view-once reading, a VoIP engine, and additional business/community utilities.
 
-This repository is a **distribution/build repo** for `Lyndrā-Blanys`.
-It ships compiled runtime files in `lib/` and protobuf artifacts in `WAProto/`, and is intended to be consumed directly from npm or as a vendored dependency inside the **Lyndrā-MD** ecosystem.
+The official name is **Lyndrā-Blanys**; the npm package and folder name is `lyndra-blanys` (npm names cannot contain `ā`).
+It ships as ESM (`import`) and CommonJS (`require`) from the same package.
 
 </div>
 
 ---
 
-## 🆕 Changelog / Updates (v0.0.2)
+## 🆕 Changelog / Updates (v0.0.3)
 
-**1. Fix `additionalNodes` Conflict (v0.0.1)**
+> [!NOTE]
+> Everything below is covered by automated tests that run against a fake WhatsApp server. Items marked **(unverified live)** have not been confirmed on a real WhatsApp account yet. Please report what you see.
 
-- Fixed an issue where supplying a custom `<biz>` node in `additionalNodes` alongside interactive messages caused duplicate `<biz>` nodes in the stanza, which led to the message being silently rejected by WhatsApp.
+**1. Built-in View Once reading — `viewOnceCache`**
 
-**2. Built-in VoIP (Voice Call) Engine (v0.0.0)**
+- Socket option `viewOnceCache`, **on by default** (`viewOnceCache: false` turns it off; or pass `{ ttl, maxEntries, placeholderResend, resendTimeoutMs, spoofAndroid, onCache, onStub }`). Every incoming view-once message is read and kept as it arrives, because WhatsApp strips the media from quoted copies.
+- `sock.rvoInfo()` shows `loginAs` (`android` / `web`), how many view-once messages were captured, how many arrived as empty placeholders and how many resend requests the phone answered.
+- Because it is on by default, the login identity is Android (login only, never pairing) and every incoming view-once is downloaded into a small in-memory cache (1 h, 50 items). Set `viewOnceCache: false` to keep the old behaviour; the methods then still exist and reject with a message saying so.
+- `sock.sendrvo` is a lowercase alias of `sock.sendRvo`.
+- `sock.rvo(m)` is the shortcut: reply to a view-once, call `sock.rvo(m)` and it is sent back to the chat (`{ to }` sends it elsewhere).
+- `sock.readViewOnce(ref)` returns the saved media; `sock.sendRvo(jid, ref, { quoted })` sends it again. `ref` can be a message id, `{ id }`, or a message replying to the view-once. Lookup is by message id, so LID vs phone-number addresses do not matter.
+- `placeholderResend` (on by default with `viewOnceCache`): when the server only sends an empty placeholder, the socket asks your phone to send the message again and waits for it (up to `resendTimeoutMs`). **(unverified live)**
+- `spoofAndroid` (default on, `false` to opt out): login (never pairing) with an Android user agent without changing `browser`. **(unverified live)**
+- Example of a dedicated Android-identity capture socket: [`contoh/rvo-socket.js`](contoh/rvo-socket.js).
 
-- Full integration of the WebRTC and WASM engines to enable native WhatsApp voice calling, eliminating the need for a separate package.
+```js
+const sock = makeWASocket({ auth: state, browser: Browsers.android("Chrome"), viewOnceCache: true });
+// reply to a view-once message, then:
+await sock.sendRvo(jid, msg, { quoted: msg });
+```
 
-**2. Fix View Once Error (Anti-Crash)**
+**2. Photo polls**
 
-- WhatsApp (Meta) Web API no longer receives media content for View Once messages, which previously caused the socket to crash. We've added robust parsing (`viewOnceMessageV3` & `ptvMessage`) to gracefully handle these empty stubs without crashing your bot.
+- `poll.values` now accepts `{ name, image }` entries. Each picture is uploaded once and sent as its own linked message; vote counting understands option hashes.
 
-**2. Decryption Retry Fix (Private Chats)**
+**3. Username ↔ LID mapping**
 
-- Fixed an issue in `messages-recv.js` where "Bad MAC" / decryption errors would close the connection. Combined with a proper `getMessage` hook in your main connection setup, the bot now seamlessly retries failed decryptions.
-- Browser parameter spoofing upgraded to MacOS to prevent Error 405 (Method Not Allowed) during pairing.
+- `sock.getLIDForUsername(username)` and `sock.getUsernameForLID(lid)` (cache first, then USync). New events `username-mapping.update` and `username.update`; usernames are learned from incoming messages, notifications and contact sync.
 
-**3. AI Rich Implementation (`ORich`)**
+**4. Channels (newsletter)**
 
-- Added the `ORich` class (an extension of `AIRich` from `message_builder.js`) to generate stunning AI response layouts easily.
-- **Example Usage:**
+- Fixed `cekIDSaluran` returning `Bad Request` (the metadata query needs its full variable set).
+- `w:mex` answers that arrive as protobuf instead of JSON no longer crash with `is not valid JSON`; the channel id is read from the protobuf, and anything unknown fails with a clear error.
 
-  ```javascript
-  import { ORich } from 'Lyndrā-Blanys';
+**5. Interactive messages**
 
-  const Lyndrā = new ORich(sock)
-    .addText('Hello from ORich AI!')
-    .addSuggest(['Tell me more', 'Next']);
-  
-  await Lyndrā.send(jid);
-  ```
+- The `native_flow` name now follows the first valid button (`cta_copy` stays `cta_copy`); `mixed` is only used for carousels, unknown buttons or lists that break the grouping rules.
+
+**6. Pairing and delivery**
+
+- `companion_reg_refresh` is handled: the QR is redrawn with the same ref and a rotated secret instead of the pairing expiring.
+- Retry receipts now also look a message up under the other address of a 1:1 chat (LID ↔ phone number) when the first lookup misses.
+
+**7. Media**
+
+- Video messages get `width`, `height`, `seconds` and a 480px poster thumbnail from `ffprobe`/`ffmpeg` when they are available, without overwriting values you pass yourself.
+
+<details>
+<summary><b>Earlier changes (up to v0.0.2)</b></summary>
+
+**Fix `additionalNodes` conflict** — supplying a custom `<biz>` node in `additionalNodes` next to interactive messages no longer produces duplicate `<biz>` nodes in the stanza (which made WhatsApp silently reject the message).
+
+**Built-in VoIP (voice call) engine** — the WebRTC and WASM engines are integrated for native WhatsApp voice calling, with no separate package.
+
+**View Once anti-crash** — WhatsApp no longer sends the media for View Once messages to some linked devices. Robust parsing (`viewOnceMessageV3`, `ptvMessage`) now handles those empty placeholders without crashing your bot.
+
+**Decryption retry fix (private chats)** — "Bad MAC" / decryption errors no longer close the connection. Together with a proper `getMessage` hook in your connection setup, the bot retries failed decryptions.
+
+**AI Rich (`ORich`)** — the `ORich` class (an extension of `AIRich` from the message builder) generates AI response layouts easily:
+
+```js
+import { ORich } from "lyndra-blanys";
+
+const rich = new ORich(sock)
+  .addText("Hello from ORich AI!")
+  .addSuggest(["Tell me more", "Next"]);
+
+await rich.send(jid);
+```
+
+</details>
 
 ---
 
 ## Table of Contents
 
-- [Lyndrā-Blanys](#Lyndrā-Blanys)
-  - [Modded Baileys v7 — Interactive Messages, AI Rich Responses, Albums & More](#modded-baileys-v7--interactive-messages-ai-rich-responses-albums--more)
-  - [Table of Contents](#table-of-contents)
-  - [✨ Features](#-features)
-  - [✅ Requirements](#-requirements)
-  - [🗂️ What’s Inside This Repo](#-whats-inside-this-repo)
-  - [📦 Installation](#-installation)
-    - [From NPM](#from-npm)
-    - [Using Alias (Recommended for Lyndrā-MD Bots)](#using-alias-recommended-for-Lyndrā-md-bots)
-  - [🛠️ Quick Start](#️-quick-start)
-    - [1. Project Setup](#1-project-setup)
-    - [2. Install Dependencies](#2-install-dependencies)
-    - [3. Create `index.js`](#3-create-indexjs)
-    - [4. Run](#4-run)
-    - [5. Pairing Code Example](#5-pairing-code-example)
-  - [🏗️ Architecture](#️-architecture)
-    - [Socket Layer Chain](#socket-layer-chain)
-    - [Key Modules](#key-modules)
-    - [Build Repo Layout](#build-repo-layout)
-    - [Connection Flow](#connection-flow)
-  - [📡 Socket API Reference](#-socket-api-reference)
-    - [Connection \& Authentication](#connection--authentication)
-    - [VoIP (Voice Calls)](#voip-voice-calls)
-    - [Message Sending](#message-sending)
-    - [Interactive Messages](#interactive-messages)
-    - [Album Messages](#album-messages)
-    - [AI Rich Response Messages](#ai-rich-response-messages)
-    - [Code Block V2 (Unified Response)](#code-block-v2-unified-response)
-    - [Other Message Types](#other-message-types)
-    - [Newsletter Methods](#newsletter-methods)
-    - [Group Methods](#group-methods)
-    - [Community Methods](#community-methods)
-    - [Business Methods](#business-methods)
-    - [Chat \& Profile Methods](#chat--profile-methods)
-    - [Privacy Settings](#privacy-settings)
-  - [📡 Event Reference](#-event-reference)
-  - [🔧 Utility Exports](#-utility-exports)
-  - [🏗️ Building This Package](#️-building-this-package)
-  - [🔀 Differences from Official Baileys](#-differences-from-official-baileys)
-  - [🤝 Contributing](#-contributing)
-  - [📄 License](#-license)
+- [🆕 Changelog / Updates (v0.0.3)](#-changelog--updates-v003)
+- [✨ Features](#-features)
+- [✅ Requirements](#-requirements)
+- [📁 What’s Inside This Repo](#-whats-inside-this-repo)
+- [📦 Installation](#-installation)
+  - [From NPM](#from-npm)
+  - [Using Alias (Recommended for Lyndrā-MD Bots)](#using-alias-recommended-for-lyndrā-md-bots)
+- [🛠️ Quick Start](#-quick-start)
+  - [1. Project Setup](#1-project-setup)
+  - [2. Install Dependencies](#2-install-dependencies)
+  - [3. Create `index.js`](#3-create-indexjs)
+  - [4. Run](#4-run)
+  - [5. Pairing Code Example](#5-pairing-code-example)
+- [🏗️ Architecture](#-architecture)
+  - [Socket Layer Chain](#socket-layer-chain)
+  - [Key Modules](#key-modules)
+  - [Repository Layout](#repository-layout)
+  - [Connection Flow](#connection-flow)
+- [📡 Socket API Reference](#-socket-api-reference)
+  - [Connection & Authentication](#connection--authentication)
+  - [VoIP (Voice Calls)](#voip-voice-calls)
+  - [Message Sending](#message-sending)
+  - [View Once (RVO)](#view-once-rvo)
+  - [Group Status (`sock.upswgc`)](#group-status-sockupswgc)
+  - [Status (Seen & React)](#status-seen--react)
+  - [Interactive Messages](#interactive-messages)
+  - [Album Messages](#album-messages)
+  - [AI Rich Response Messages](#ai-rich-response-messages)
+  - [Code Block V2 (Unified Response)](#code-block-v2-unified-response)
+  - [Link Message (Inline Embeds)](#link-message-inline-embeds)
+  - [Other Message Types](#other-message-types)
+  - [Newsletter Methods](#newsletter-methods)
+  - [Username ↔ LID](#username--lid)
+  - [Group Methods](#group-methods)
+  - [Community Methods](#community-methods)
+  - [Business Methods](#business-methods)
+  - [Chat & Profile Methods](#chat--profile-methods)
+  - [Privacy Settings](#privacy-settings)
+- [📡 Event Reference](#-event-reference)
+- [🔧 Utility Exports](#-utility-exports)
+- [🏗️ Building This Package](#-building-this-package)
+- [🔀 Differences from Official Baileys](#-differences-from-official-baileys)
+- [🤝 Contributing](#-contributing)
+- [📄 License](#-license)
 
 ---
 
@@ -122,6 +166,11 @@ It ships compiled runtime files in `lib/` and protobuf artifacts in `WAProto/`, 
 | **Communities & Groups**    | Community CRUD, linked groups, invite workflows, join approval, labels                 | ✅     |
 | **Status Mention**          | `sendStatusMention()` helper to mention users/groups in status flows                   | ✅     |
 | **LID & Session Handling**  | LID↔PN mapping, session migration, retry/session recreation helpers                    | ✅     |
+| **View Once Reading**       | `viewOnceCache`, `sock.readViewOnce`, `sock.sendRvo`, phone resend of empty placeholders | ✅   |
+| **Photo Polls**             | `poll.values[].image` with linked picture messages and hash-aware vote counting        | ✅     |
+| **Username ↔ LID**          | `getLIDForUsername`, `getUsernameForLID`, mapping events and a local cache             | ✅     |
+| **In-memory Store**         | `makeInMemoryStore()` for chats, contacts and messages                                 | ✅     |
+| **ESM + CommonJS**          | `import` and `require` both work from one package                                      | ✅     |
 | **Build Output Ready**      | Published runtime in `lib/` and protobuf artifacts in `WAProto/`                       | ✅     |
 | **TypeScript Declarations** | Included `.d.ts` files for exported APIs and socket methods                            | ✅     |
 
@@ -130,24 +179,37 @@ It ships compiled runtime files in `lib/` and protobuf artifacts in `WAProto/`, 
 ## ✅ Requirements
 
 - **Node.js** `>= 20.0.0`
-- **ESM project** (`"type": "module"` in your `package.json`)
+- ESM (`import`) or CommonJS (`require`) project; the examples below use ESM (`"type": "module"`)
+- Optional: `ffmpeg` / `ffprobe` on the `PATH` for video metadata and thumbnails
 - A persistent auth store implementation for production use
 - Optional helpers depending on your use case:
   - `pino` for logging
   - `qrcode-terminal` if you want to render QR codes in the terminal yourself
   - `sharp`, `jimp`, `audio-decode`, `link-preview-js` for optional media/rich utilities
 
-> [!IMPORTANT]
-> `Lyndrā-Blanys` is **ESM-only**. CommonJS projects will need migration or dynamic import wrappers.
+> [!TIP]
+> CommonJS works too: `const { default: makeWASocket, useMultiFileAuthState } = require("lyndra-blanys");`
 
 ---
 
 ## 📁 What’s Inside This Repo
 
-This package is not the TypeScript source workspace. It contains the compiled distributable files you actually publish/use.
+This is the source repository. The npm package ships only the compiled runtime (`lib/`, `WAProto/`).
 
-| Path                  | Purpose                                                |
-| --------------------- | ------------------------------------------------------ |
+| Path                  | Purpose                                                              |
+| --------------------- | -------------------------------------------------------------------- |
+| `src/`                | TypeScript/JavaScript sources: sockets, signal, utils, message builders |
+| `lib/`                | Compiled ESM + CommonJS runtime and `.d.ts` files (published)        |
+| `WAProto/`            | Generated protobuf runtime and typings (published)                   |
+| `docs/`               | Guides: `GUIDE.md`, `API.md`, `GROUP-STATUS.md`, `EXPERIMENTAL.md`, …  |
+| `contoh/`, `Example/` | Runnable examples (including `contoh/rvo-socket.js`)                 |
+| `test/`, `src/__tests__/` | Jest and `node --test` suites                                    |
+| `proto-extract/`      | Protobuf extraction/build assets                                     |
+| `package.json`        | Package metadata, dependencies, scripts                              |
+
+Treat `lib/index.js` and `lib/index.d.ts` as the public surface when you use the package.
+
+--------------------- | ------------------------------------------------------ |
 | `lib/`                | Main compiled runtime, types, socket layers, utilities |
 | `WAProto/`            | Generated protobuf runtime and typings                 |
 | `package.json`        | Published package metadata, dependencies, build script |
@@ -164,7 +226,7 @@ If you are documenting or integrating this project, treat `lib/index.js` and `li
 ### From NPM
 
 ```bash
-npm install Lyndrā-Blanys
+npm install lyndra-blanys
 ```
 
 Recommended companion packages for examples in this README:
@@ -180,7 +242,7 @@ Add to `package.json`:
 ```json
 {
   "dependencies": {
-    "Lyndrā": "npm:Lyndrā-Blanys@latest"
+    "lyndra": "npm:lyndra-blanys@latest"
   }
 }
 ```
@@ -192,7 +254,7 @@ npm install
 ```
 
 > [!TIP]
-> Using the alias `Lyndrā` allows you to `import Lyndrā from 'Lyndrā'` without changing existing code.
+> With the alias you import `from "lyndra"` instead of `from "lyndra-blanys"`; the examples in this README use the real package name.
 
 > [!NOTE]
 > Peer dependencies such as `sharp`, `jimp`, `audio-decode`, and `link-preview-js` are optional. Install only what your bot features need.
@@ -208,25 +270,25 @@ mkdir my-bot && cd my-bot
 npm init -y
 ```
 
-Ensure `package.json` has `"type": "module"`:
+For the ESM examples below, `package.json` needs `"type": "module"`:
 
 ```json
 {
   "name": "my-bot",
   "type": "module",
   "dependencies": {
-    "Lyndrā": "npm:Lyndrā-Blanys@latest"
+    "lyndra-blanys": "latest"
   }
 }
 ```
 
 > [!IMPORTANT]
-> **Required**: `"type": "module"` — Lyndrā-Blanys is ESM-only. Without this, imports will fail.
+> `"type": "module"` is needed for `import` syntax. Without it, use `require` (see the CommonJS tip above).
 
 ### 2. Install Dependencies
 
 ```bash
-npm install Lyndrā-Blanys pino qrcode-terminal
+npm install lyndra-blanys pino qrcode-terminal
 ```
 
 ### 3. Create `index.js`
@@ -236,7 +298,7 @@ import makeWASocket, {
   useMultiFileAuthState,
   DisconnectReason,
   Browsers,
-} from "Lyndrā-Blanys";
+} from "lyndra-blanys";
 import pino from "pino";
 import qrcode from "qrcode-terminal";
 
@@ -356,19 +418,11 @@ makeSocket          → WebSocket + Noise protocol + pre-key management
 | **WAM**      | `lib/WAM/`      | WhatsApp analytics binary encoding                               |
 | **Types**    | `lib/Types/`    | Full TypeScript type definitions                                 |
 
-### Build Repo Layout
+### Repository Layout
 
-This repository does **not** currently expose a `src/` directory in the checked-in package tree.
-
-That means:
-
-- Documentation should reference **`lib/` as the public implementation**
-- API discovery is best done through:
-  - `lib/index.js`
-  - `lib/index.d.ts`
-  - `lib/Socket/*.d.ts`
-  - `lib/Utils/*.d.ts`
-- Consumers should treat this repo as a **ready-to-install runtime artifact**, not the authoring source tree
+- `src/` holds the sources; `npm run build` compiles them into `lib/` (ESM) and `lib/cjs/` (CommonJS)
+- Public API discovery: `lib/index.js`, `lib/index.d.ts`, `lib/Socket/*.d.ts`, `lib/Utils/*.d.ts`
+- Longer guides live in [`docs/`](docs/): [`GUIDE.md`](docs/GUIDE.md), [`API.md`](docs/API.md), [`GROUP-STATUS.md`](docs/GROUP-STATUS.md), [`EXPERIMENTAL.md`](docs/EXPERIMENTAL.md), [`ANCHORGUARD.md`](docs/ANCHORGUARD.md), [`BUGLOGS.md`](docs/BUGLOGS.md)
 
 ### Connection Flow
 
@@ -426,7 +480,7 @@ console.log("Pairing code:", code); // e.g. "A1B2-C3D4"
 **Authentication State:**
 
 ```js
-import { useMultiFileAuthState } from "Lyndrā-Blanys";
+import { useMultiFileAuthState } from "lyndra-blanys";
 
 const { state, saveCreds } = await useMultiFileAuthState("./session");
 // state.creds → credentials (me, platform, noise keys, etc.)
@@ -441,7 +495,7 @@ import {
   BufferJSON,
   initAuthCreds,
   makeCacheableSignalKeyStore,
-} from "Lyndrā-Blanys";
+} from "lyndra-blanys";
 
 const credsStore = new Map();
 const keyStoreData = new Map();
@@ -481,9 +535,17 @@ const saveCreds = async () => {
 };
 ```
 
-This package does **not** currently ship a built-in `makeInMemoryStore()` helper.
+A simple in-memory store for chats, contacts and messages is built in:
 
-Use these patterns instead:
+```js
+import { makeInMemoryStore } from "lyndra-blanys";
+
+const store = makeInMemoryStore({});
+store.bind(sock.ev);
+const msg = await store.loadMessage(jid, id);
+```
+
+Auth state options:
 
 - `useMultiFileAuthState()` for bot/local usage
 - `initAuthCreds()` + custom `SignalKeyStore` for DB/Redis/in-memory persistence
@@ -500,7 +562,7 @@ import {
   DisconnectReason,
   fetchLatestBaileysVersion,
   makeCacheableSignalKeyStore,
-} from "Lyndrā-Blanys";
+} from "lyndra-blanys";
 
 const { version, isLatest } = await fetchLatestBaileysVersion();
 console.log(version, isLatest);
@@ -510,39 +572,39 @@ console.log(version, isLatest);
 
 ### VoIP (Voice Calls)
 
-Modul VoIP kini terintegrasi langsung di `Lyndrā-Blanys` menggunakan `VoipClient` dan memanfaatkan *shared socket* (tanpa double pairing). Aset WebAssembly sudah built-in.
+The VoIP engine is built into `lyndra-blanys` through `VoipClient` and uses the shared socket (no second pairing). The WebAssembly assets are included.
 
-**Inisiasi VoIP Client:**
+**Start the VoIP client:**
 
 ```js
-import { VoipClient, CallState } from "Lyndrā-Blanys";
+import { VoipClient, CallState } from "lyndra-blanys";
 
-// Lakukan ini SETELAH connection === "open"
+// Do this AFTER connection === "open"
 if (!global.voipClient) {
   global.voipClient = new VoipClient();
   await global.voipClient.connectWithSocket(sock);
-  console.log("VoIP engine aktif!");
+  console.log("VoIP engine ready!");
 }
 ```
 
-**Melakukan Panggilan:**
+**Place a call:**
 
 ```js
 try {
-  // Panggil nomor target (PN) - harus terhubung
+  // Call a phone number (PN)
   const call = await global.voipClient.call("6281234567890", {
-    durationMs: 60000, // Timeout dalam ms
-    audioSource: "silence", // Atau "mic" / "file" (butuh audio-feeder & ffmpeg)
+    durationMs: 60000, // timeout in ms
+    audioSource: "silence", // or "mic" / "file" (needs audio-feeder & ffmpeg)
   });
 
-  call.on("ringing", () => console.log("Berdering..."));
-  call.on("connected", () => console.log("Terhubung!"));
-  call.on("ended", (reason) => console.log("Panggilan berakhir:", reason));
+  call.on("ringing", () => console.log("Ringing..."));
+  call.on("connected", () => console.log("Connected!"));
+  call.on("ended", (reason) => console.log("Call ended:", reason));
 
-  // Menunggu hingga panggilan selesai
+  // Wait until the call ends
   await call.waitForEnd();
 } catch (e) {
-  console.error("Gagal menelpon:", e);
+  console.error("Call failed:", e);
 }
 ```
 
@@ -640,6 +702,18 @@ await sock.sendMessage(jid, {
   },
 });
 
+// Photo poll (each option may carry a picture)
+await sock.sendMessage(jid, {
+  poll: {
+    name: "Which logo?",
+    values: [
+      { name: "Logo A", image: { url: "./a.jpg" } },
+      { name: "Logo B", image: { url: "./b.jpg" } },
+    ],
+    selectableCount: 1,
+  },
+});
+
 // Forward message
 await sock.sendMessage(jid, {
   forward: msg,
@@ -658,6 +732,53 @@ await sock.sendMessage(jid, {
 ```
 
 ---
+
+### View Once (RVO)
+
+```js
+const sock = makeWASocket({
+  auth: state,
+  browser: Browsers.android("Chrome"),
+  viewOnceCache: true, // or { ttl, maxEntries, placeholderResend, resendTimeoutMs, spoofAndroid, onCache, onStub }
+});
+
+// reply to a view-once message "m", then:
+const saved = await sock.readViewOnce(m); // { mediaType, buffer | text, mimetype, caption, ptt }
+await sock.sendRvo(jid, m, { quoted: m });
+```
+
+- Only view-once messages that arrive **after** the socket starts can be read, because WhatsApp removes the media from quoted copies.
+- If the server only sends an empty placeholder, the socket asks your phone to send the message again (`placeholderResend`, on by default) and waits up to `resendTimeoutMs` (15 s). `readViewOnce` then fails with a clear error (status 424) if the phone does not answer.
+- `spoofAndroid` is **on by default** (together with `viewOnceCache`): login (never pairing) uses an Android user agent without changing `browser`, so the server sends the full view-once. Opt out with `spoofAndroid: false`. Restart the socket for it to apply. **(unverified live)**
+- Replies are also matched by the media sha256 and thumbnail hash of the quoted preview; a decoder snapshot is used when the upserted copy lost its media info; an expired URL is refreshed once (`updateMediaMessage`); if the download still fails, `thumbnailFallback` (default on) saves the preview picture (`thumbnailOnly: true`). `recentFallback: true` (off by default) picks the newest view-once of the same kind in the chat as a last resort. Round video notes are supported. **(unverified live)**
+- Details: [`docs/GUIDE.md`](docs/GUIDE.md) section "RVO bawaan socket".
+
+---
+
+### Group Status (`sock.upswgc`)
+
+```js
+await sock.upswgc(m.chat, { text: 'halo' })                     // one group
+await sock.upswgc('all', { from: m }, { delayMs: 1500 })        // every group; media of m (or of the message it replies to)
+await sock.upswgc(m.chat, { from: m })                          // audio becomes a voice note first (needs ffmpeg for non-opus)
+```
+
+- Works out of the box (no config). Returns `{ total, sent, failed, results }`, one result per group, one failure never stops the rest.
+- `from: m` downloads the media itself, so no `m.quoted.download()` is needed. Options: `delayMs`, `style`, `exclude`, `onProgress`.
+
+### Status (Seen & React)
+
+```js
+await sock.markStatusSeen(msg)                 // msg or msg.key of a status; also an array
+const r = await sock.statusReact(msg, '🔥')    // emoji or an array to pick from; { ok, accepted, routes }
+const auto = sock.enableAutoStatus({ view: true, react: true, emojis: ['🔥', '💚'], delayRangeMs: [500, 2500] })
+auto.stop()
+// or in the socket config: autoStatus: true  (views only)  |  autoStatus: { view: true, react: true, emojis: ['💚'] }
+```
+
+- `statusReact` sends the reaction by DM (LID and phone number) and by the status broadcast (LID and phone number) and checks the server's ack of each, so `routes` shows which were really accepted; it throws when none were (`throwOnFail: false` to get the result instead).
+- The watcher keeps a short random delay, limited concurrency, no repeats, skips statuses older than `maxAgeSec` (24 h), reactions and your own.
+- Incoming `<status>` stanzas are now handled like messages (or acked) instead of being ignored. **(unverified live)**
 
 ### Interactive Messages
 
@@ -996,13 +1117,13 @@ await sock.sendLinkV2(
   "Search results:\n- {{IE_0}}Official docs{{/IE_0}}\n- {{IE_1}}GitHub repo{{/IE_1}}",
   [
     {
-      url: "https://www.npmjs.com/package/Lyndrā-Blanys",
+      url: "https://www.npmjs.com/package/lyndra-blanys",
       displayName: "Official docs",
       sourceDisplayName: "npm",
       sourceSubtitle: "package registry",
     },
     {
-      url: "https://github.com/linanran1/Lyndrā-Blanys",
+      url: "https://github.com/LinAnRan1/lin-baileys",
       displayName: "GitHub repo",
       sourceDisplayName: "github",
       sourceSubtitle: "source hosting",
@@ -1205,6 +1326,18 @@ const count = await sock.newsletterAdminCount("id@newsletter");
 await sock.newsletterChangeOwner("id@newsletter", newOwnerJid);
 await sock.newsletterDemote("id@newsletter", userJid);
 await sock.newsletterDelete("id@newsletter");
+```
+
+---
+
+### Username ↔ LID
+
+```js
+const lid = await sock.getLIDForUsername("some_user");
+const username = await sock.getUsernameForLID("123456789@lid");
+
+sock.ev.on("username-mapping.update", ({ lid, username }) => {});
+sock.ev.on("username.update", (updates) => {});
 ```
 
 ---
@@ -1492,6 +1625,7 @@ sock.ev.on('labels.associations', ({ associated, label, type }) => {})
 sock.ev.on('newsletter.update', (updates) => {})
 sock.ev.on('newsletter.follow', (jid) => {})
 sock.ev.on('newsletter.unfollow', (jid) => {})
+sock.ev.on('username-mapping.update', ({ lid, username }) => {})
 sock.ev.on('settings.update', ({ isAutoEmojiEnabled, isReadReceiptsEnabled, ... }) => {})
 ```
 
@@ -1574,7 +1708,7 @@ import {
 
   // Types
   WASocket,
-} from "Lyndrā-Blanys";
+} from "lyndra-blanys";
 ```
 
 > [!NOTE]
@@ -1584,7 +1718,7 @@ import {
 
 ## 🏗️ Building This Package
 
-This repository ships compiled files, but it still includes the build script used to emit/update `lib/`.
+The sources live in `src/`; the build emits `lib/`.
 
 ```bash
 npm install
@@ -1596,12 +1730,14 @@ What the build does:
 - runs TypeScript with `tsconfig.build.json`
 - emits JavaScript and declaration files into `lib/`
 - runs `tsc-esm-fix` so generated ESM imports resolve cleanly
+- builds the CommonJS copy in `lib/cjs/`
 
 Important build notes:
 
 - `tsconfig.json` is authoring-oriented and uses `noEmit: true`
+- tests: `npm test` (Jest), `npm run test:port`, `npm run test:cjs`, `npm run test:matrix`
 - `tsconfig.build.json` flips emit back on and excludes test files
-- published package files are limited to `lib/**/*` and `WAProto/**/*`
+- published package files are limited to `lib/**/*`, `WAProto/**/*`, `engine-requirements.js`, `NOTICE.md` (plus `README.md` and `LICENSE`)
 
 ---
 
@@ -1626,7 +1762,11 @@ Important build notes:
 | Product messages     | Not supported       | Catalog + buttons                        |
 | LID support          | Basic               | Full LID↔PN mapping + session migration  |
 | Identity changes     | No handling         | Debounced session refresh                |
-| Message retry        | Basic               | `MessageRetryManager` with cache         |
+| Message retry        | Basic               | `MessageRetryManager` with cache, LID↔PN fallback |
+| View once            | Not readable        | `viewOnceCache`, `readViewOnce`, `sendRvo` |
+| Polls                | Text options        | Photo options                            |
+| Usernames            | Not available       | Username ↔ LID mapping and events        |
+| Module format        | ESM                 | ESM + CommonJS                           |
 
 ---
 
@@ -1642,7 +1782,7 @@ Important build notes:
 
 ## 📄 License
 
-MIT © [Lín Ān Rán](https://github.com/linanran1)
+MIT © [Lín Ān Rán](https://github.com/LinAnRan1)
 
 > [!CAUTION]
 > This library is for **educational purposes**. Ensure compliance with WhatsApp Terms of Service.
@@ -1653,6 +1793,43 @@ MIT © [Lín Ān Rán](https://github.com/linanran1)
 
 **Made with 💚 by Lin**
 
-[⭐ Star this repo](https://github.com/linanran1/Lyndrā-Blanys) · [🐛 Report Bug](https://github.com/linanran1/Lyndrā-Blanys/issues) · [💡 Request Feature](https://github.com/linanran1/Lyndrā-Blanys/issues)
+[⭐ Star this repo](https://github.com/LinAnRan1/lin-baileys) · [🐛 Report Bug](https://github.com/LinAnRan1/lin-baileys/issues) · [💡 Request Feature](https://github.com/LinAnRan1/lin-baileys/issues)
 
 </div>
+
+### 💖 Contributors outside the Baileys code
+
+#### Thanks to the following awesome contributors who help improve this project.
+
+<table>
+  <tr>
+    <td align="center">
+      <a href="https://github.com/kiuur">
+        <img src="https://github.com/kiuur.png" width="80px;" style="border-radius:50%;" alt="Contributor"/>
+        <br/>
+        <sub><b>KyuuRzy</b></sub>
+      </a>
+    </td>
+    <td align="center">
+      <a href="https://github.com/PutraWibu">
+        <img src="https://avatars.githubusercontent.com/u/187543855?v=4" width="80px;" style="border-radius:50%;" alt="Contributor"/>
+        <br/>
+        <sub><b>PutraMods Official</b></sub>
+      </a>
+    </td>
+    <td align="center">
+      <a href="https://github.com/LinAnRan1">
+        <img src="https://c.termai.cc/i154/MP90.jpg" width="80px;" style="border-radius:50%;" alt="Contributor"/>
+        <br/>
+        <sub><b>Lín Ān Rán</b></sub>
+      </a>
+    </td>
+    <td align="center">
+      <a href="https://github.com/SwipFvck">
+        <img src="https://avatars.githubusercontent.com/u/188004765?v=4" width="80px;" style="border-radius:50%;" alt="Developer"/>
+        <br/>
+        <sub><b>Swiper Fvck</b></sub>
+      </a>
+    </td>
+  </tr>
+</table>

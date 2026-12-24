@@ -1,5 +1,7 @@
 /* Lyndrā-Blanys. Attribution and license terms: see LICENSE and NOTICE.md. */
-export function makeOrderedDictionary(idGetter: any): {
+export function makeOrderedDictionary(idGetter: any, options?: {
+    maxItems?: number;
+}): {
     array: any[];
     get: (id: any) => any;
     upsert: (item: any, mode: any) => void;

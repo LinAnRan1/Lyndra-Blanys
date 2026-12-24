@@ -22,7 +22,7 @@ export declare const prepareDisappearingMessageSettingContent: (ephemeralExpirat
  * @param message the message to forward
  * @param options.forceForward will show the message as forwarded even if it is from you
  */
-export declare const generateForwardMessageContent: (message: WAMessage, forceForward?: boolean) => proto.IMessage;
+export declare const generateForwardMessageContent: (message: WAMessage, forceForward?: boolean) => proto.Message.$Properties;
 export declare const hasNonNullishProperty: <K extends PropertyKey>(message: AnyMessageContent, key: K) => message is ExtractByKey<AnyMessageContent, K>;
 export declare function hasOptionalProperty<T, K extends PropertyKey>(obj: T, key: K): obj is WithKey<T, K>;
 export declare const generateWAMessageContent: (message: AnyMessageContent, options: MessageContentGenerationOptions) => Promise<proto.Message>;
@@ -93,7 +93,7 @@ type DownloadMediaMessageContext = {
  */
 export declare const downloadMediaMessage: <Type extends "buffer" | "stream">(message: WAMessage, type: Type, options: MediaDownloadOptions, ctx?: DownloadMediaMessageContext) => Promise<Type extends "buffer" ? Buffer<ArrayBufferLike> : Transform>;
 /** Checks whether the given message is a media message; if it is returns the inner content */
-export declare const assertMediaContent: (content: proto.IMessage | null | undefined) => proto.Message.IVideoMessage | proto.Message.IImageMessage | proto.Message.IAudioMessage | proto.Message.IDocumentMessage | proto.Message.IStickerMessage;
+export declare const assertMediaContent: (content: proto.IMessage | null | undefined) => proto.Message.VideoMessage.$Properties | proto.Message.ImageMessage.$Properties | proto.Message.AudioMessage.$Properties | proto.Message.DocumentMessage.$Properties | proto.Message.StickerMessage.$Properties;
 /** True when the content needs a `<biz>` node on the stanza (buttons, lists, templates, native flow, carousels). */
 export declare const shouldIncludeBizBinaryNode: (message: proto.IMessage) => boolean;
 export { getPollOptionHash, hasValidAlbumMedia, hasValidCarouselHeader, hasValidInteractiveHeader, nativeFlowButtonsViolateConstraints, prepareLinkThumbnail } from './messages-extra.js';

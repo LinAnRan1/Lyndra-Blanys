@@ -80,7 +80,46 @@ export const NATIVE_FLOW_BUTTON_LIMIT = Object.freeze({
     other: 3
 })
 
-export const getNativeFlowNameByButtonName = (name) => BUTTON_NAME_TO_FLOW[name]
+// own properties only, so a button called "constructor" or "toString" is not mistaken for a flow
+export const getNativeFlowNameByButtonName = (name) => (typeof name === 'string' && Object.hasOwn(BUTTON_NAME_TO_FLOW, name) ? BUTTON_NAME_TO_FLOW[name] : undefined)
+
+export const nativeFlowButtonLimitFor = buttons => buttons[0]?.name === 'quick_reply'
+    ? NATIVE_FLOW_BUTTON_LIMIT.quickReply
+    : NATIVE_FLOW_BUTTON_LIMIT.other
+
+/** true when the list breaks the client's grouping rules (too many, mixed kinds, or a flow the Web client cannot draw) */
+export const nativeFlowButtonsViolateConstraints = (buttons = []) => {
+    if (!buttons.length) {
+        return false
+    }
+    const isQuickReply = button => button?.name === 'quick_reply'
+    const firstIsQuickReply = isQuickReply(buttons[0])
+    if (buttons.length > nativeFlowButtonLimitFor(buttons)) {
+        return true
+    }
+    return !buttons.slice(1).every(button => {
+        const mapped = getNativeFlowNameByButtonName(button?.name)
+        const nameAllowed = mapped == null || WEB_SUPPORTED_INTERACTIVE_FLOWS.includes(mapped)
+        return nameAllowed && firstIsQuickReply === isQuickReply(button)
+    })
+}
+
+/**
+ * The `<native_flow name>` for an interactive message: the name of the first valid button (a lone `cta_copy` is `cta_copy`),
+ * and `mixed` for carousels, unknown buttons, or lists that break the grouping rules. `undefined` when it is not an interactive message.
+ */
+export const getNativeFlowName = content => {
+    const inner = content?.viewOnceMessage?.message || content?.viewOnceMessageV2?.message || content?.viewOnceMessageV2Extension?.message || content
+    const interactive = inner?.interactiveMessage
+    if (!interactive || interactive.shopStorefrontMessage) {
+        return undefined
+    }
+    const buttons = interactive.nativeFlowMessage?.buttons
+    if (!buttons?.length || nativeFlowButtonsViolateConstraints(buttons)) {
+        return 'mixed'
+    }
+    return getNativeFlowNameByButtonName(buttons[0]?.name) ?? 'mixed'
+}
 
 export const isWebSupportedButtonName = (name) => {
     const flow = getNativeFlowNameByButtonName(name)

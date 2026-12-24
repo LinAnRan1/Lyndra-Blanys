@@ -141,3 +141,161 @@ test('pin with time 0 keeps the pin without an expiry; default stays 24h', async
   assert.equal(Number(a.messageContextInfo.messageAddOnDurationInSecs), 0)
   assert.equal(Number(b.messageContextInfo.messageAddOnDurationInSecs), 86400)
 })
+
+test('noSelfSync: 1:1 skips our own other devices, groups and plain sends are unchanged', async () => {
+  const plain = await one(() => h.sock.sendMessage(PN, { text: 'halo' }))
+  assert.ok(recipients(plain).some(j => j.startsWith('6285000000001')), 'by default our other devices get a copy')
+  const m = await one(() => h.sock.sendMessage(PN, { text: 'halo' }, { noSelfSync: true }))
+  assert.deepEqual(recipients(m), ['6281234567890@s.whatsapp.net'])
+  const g = await one(() => h.sock.sendMessage(G_PN, { text: 'grup' }, { noSelfSync: true }))
+  assert.equal(g.attrs.to, G_PN)
+  const lid = await one(() => h.sock.sendMessage(LID, { text: 'x' }, { noSelfSync: true }))
+  assert.ok(recipients(lid).length >= 1, 'LID chat still reaches the recipient')
+})
+
+const encAttrs = node => kids(kids(node, 'participants')[0] || { content: [] }, 'to').flatMap(t => kids(t, 'enc')).map(e => e.attrs)
+
+test('sendPrivateRelay in a 1:1 chat: include, exclude and deviceMode pick the receiving devices', async () => {
+  const msg = { conversation: 'rahasia' }
+  const inc = await one(() => h.sock.sendPrivateRelay(PN, msg, { mode: 'include', target: ['6285000000001'] }))
+  assert.deepEqual(recipients(inc), ['6285000000001:5@s.whatsapp.net', '6285000000001@s.whatsapp.net'].sort())
+  assert.ok(encAttrs(inc).every(a => a['decrypt-fail'] === 'hide'), 'hideDecryptFail defaults to on')
+
+  const exc = await one(() => h.sock.sendPrivateRelay(PN, msg, { mode: 'exclude', target: ['+62 850-0000-0001'], hideDecryptFail: false }))
+  assert.deepEqual(recipients(exc), ['6281234567890@s.whatsapp.net'])
+  assert.ok(encAttrs(exc).every(a => a['decrypt-fail'] === undefined), 'hideDecryptFail: false leaves it out')
+
+  const sec = await one(() => h.sock.sendPrivateRelay(PN, msg, { mode: 'exclude', target: [], deviceMode: 'secondary' }))
+  assert.deepEqual(recipients(sec), ['6285000000001:5@s.whatsapp.net'])
+  const pri = await one(() => h.sock.sendPrivateRelay(PN, msg, { mode: 'exclude', target: [], deviceMode: 'primary' }))
+  assert.deepEqual(recipients(pri), ['6281234567890@s.whatsapp.net', '6285000000001@s.whatsapp.net'].sort())
+
+  const id = await h.sock.sendPrivateRelay(PN, msg, { mode: 'exclude', target: [], messageId: 'FIXEDID1' })
+  assert.equal(id, 'FIXEDID1')
+  await h.settle(100)
+})
+
+test('sendPrivateRelay in a group makes a fresh sender key and hands it only to the chosen devices', async () => {
+  const m = await one(() => h.sock.sendPrivateRelay(G_PN, { conversation: 'cuma buat satu' }, { mode: 'include', target: [OTHER_PN, '6285000000001'] }))
+  assert.equal(m.attrs.to, G_PN)
+  const to = recipients(m)
+  assert.ok(to.length > 0 && to.every(j => j.startsWith('6285000000001')), `only the targeted user gets the key, got ${to}`)
+  assert.ok(!to.includes(PN), 'a member who is not a target is left out')
+  assert.ok(kids(m, 'enc').length === 1 && kids(m, 'enc')[0].attrs['decrypt-fail'] === 'hide', 'one sender-key ciphertext, hidden for the others')
+  assert.ok(h.encrypted.some(e => e.kind === 'group' && e.group === G_PN), 'encrypted once with the group sender key')
+  // a later normal send still works and hands the key to the member who missed it
+  const normal = await one(() => h.sock.sendMessage(G_PN, { text: 'biasa' }))
+  assert.ok(recipients(normal).includes(PN), 'the member left out of the private send gets the key on the next normal send')
+})
+
+test('sendPrivateRelay validates its input', async () => {
+  await assert.rejects(() => h.sock.sendPrivateRelay(PN, null, {}), /proto message/)
+  await assert.rejects(() => h.sock.sendPrivateRelay(PN, { conversation: 'x' }, { mode: 'only' }), /invalid private relay mode/)
+  await assert.rejects(() => h.sock.sendPrivateRelay(PN, { conversation: 'x' }, { deviceMode: 'tablet' }), /invalid private relay deviceMode/)
+  await assert.rejects(() => h.sock.sendPrivateRelay(PN, { conversation: 'x' }, { mode: 'include', target: [] }), /at least one target/)
+  await assert.rejects(() => h.sock.sendPrivateRelay(PN, { conversation: 'x' }, { target: ['abc'] }), /invalid private relay target/)
+  await assert.rejects(() => h.sock.sendPrivateRelay(PN, { conversation: 'x' }, { mode: 'include', target: ['6289999999999'] }), /left no devices/)
+})
+
+const OPUS = Buffer.concat([Buffer.from('OggS'), Buffer.alloc(24), Buffer.from('OpusHead'), Buffer.alloc(40, 1)])
+test('audio sticker: sticker + sound are uploaded, relayed as one message with enc mediatype "sticker" (sendAudioSticker, sendStAudioMessage and sendMessage)', async () => {
+  const direct = await one(() => h.sock.sendAudioSticker(G_LID, { sticker: IMG, audio: OPUS, seconds: 2 }))
+  assert.equal(kids(direct, 'enc')[0].attrs.mediatype, 'sticker')
+  assert.ok(uploads.some(u => /^\/mms\/image\//.test(u)), 'sticker image uploaded (stickers use the image path): ' + uploads.join(','))
+  assert.ok(uploads.some(u => /^\/mms\/audio\//.test(u)), 'sound uploaded: ' + uploads.join(','))
+  const alias = await one(() => h.sock.sendStAudioMessage(G_LID, { sticker: IMG, audio: OPUS }))
+  assert.equal(kids(alias, 'enc')[0].attrs.mediatype, 'sticker')
+  const viaSend = await one(() => h.sock.sendMessage(G_LID, { audioSticker: { sticker: IMG, audio: OPUS } }))
+  assert.equal(kids(viaSend, 'enc')[0].attrs.mediatype, 'sticker')
+})
+
+test('group theme: a preset goes out as a media stanza with mediatype chat_theme, a wallpaper is uploaded to the wallpaper path, reset clears', async () => {
+  const both = await capture(() => h.sock.setThemeGroup(G_LID, { theme: 'pink', bubble: 'royal-blue' }))
+  assert.equal(both.length, 2, 'a named theme plus a different bubble is two messages')
+  for (const m of both) { assert.equal(m.attrs.type, 'media'); assert.equal(kids(m, 'enc')[0].attrs.mediatype, 'chat_theme') }
+  const wall = await one(() => h.sock.setThemGroup(G_LID, { theme: IMG, bubble: 'pink-tonal' }))
+  assert.equal(wall.attrs.type, 'media')
+  assert.ok(uploads.some(u => /^\/mms\/chat-wallpaper-image\//.test(u)), 'wallpaper uploaded: ' + uploads.join(','))
+  const color = await one(() => h.sock.setThemeGroup(G_LID, '#ff69b4'))
+  assert.equal(kids(color, 'enc')[0].attrs.mediatype, 'chat_theme')
+  const reset = await one(() => h.sock.setThemeGroup(G_LID, { reset: true }))
+  assert.equal(reset.attrs.type, 'media')
+  assert.deepEqual(Object.keys(await h.sock.setThemeGroup(G_LID, 'example')).sort(), ['animatedWallpapers', 'bubbles', 'themes', 'usage'])
+  await assert.rejects(h.sock.setThemeGroup(PN, { reset: true }), /group jid/)
+})
+
+test('status senders validate input and group status carries the group-status marker', async () => {
+  await assert.rejects(() => h.sock.sendStatus('halo'), /statusJidList/)
+  await assert.rejects(() => h.sock.sendPrivateStatus({ conversation: 'x' }, {}), /statusJidList/)
+  await assert.rejects(() => h.sock.sendGroupStatus(PN, 'x'), /group jid/)
+  const node = await one(() => h.sock.sendGroupStatus(G_PN, 'halo grup'))
+  assert.equal(node.attrs.to, G_PN)
+  const meta = kids(node, 'meta')
+  assert.ok(meta.some(m => m.attrs.is_group_status === 'true'), 'is_group_status marker present')
+})
+
+test('swgc audio is sent as a voice note with waveform and background colour', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lb-swgc-'))
+  const file = join(dir, 'a.ogg')
+  execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2', '-c:a', 'libopus', file])
+  const { generateWAMessageContent } = await import('../../lib/index.js')
+  const node = await one(() => h.sock.swgc(G_PN, { audio: readFileSync(file), mimetype: 'audio/ogg; codecs=opus' }))
+  assert.equal(kids(node, 'enc')[0].attrs.mediatype, 'ptt')
+  assert.ok(kids(node, 'meta').some(m => m.attrs.is_group_status === 'true'))
+  // the same input through the generator with the defaults swgc now applies
+  const c = await generateWAMessageContent({ audio: readFileSync(file), mimetype: 'audio/ogg; codecs=opus', ptt: true },
+    { upload: async () => ({ mediaUrl: 'https://mmg.whatsapp.net/x', directPath: '/x' }), backgroundColor: '#112233' })
+  assert.equal(c.audioMessage.ptt, true)
+  assert.ok(c.audioMessage.waveform?.length > 0, 'waveform present')
+  assert.ok(c.audioMessage.seconds >= 1, 'seconds present')
+  assert.ok(c.audioMessage.backgroundArgb, 'background present')
+})
+
+test('Example/upswgc.js standalone function sends the same stanza as sock.swgc', async () => {
+  const { upswgc } = await import('../../Example/upswgc.js')
+  const a = await one(() => h.sock.swgc(G_PN, { text: 'halo' }))
+  const b = await one(() => upswgc(h.sock, G_PN, { text: 'halo' }))
+  assert.equal(b.attrs.to, a.attrs.to)
+  assert.equal(b.attrs.type, a.attrs.type)
+  assert.deepEqual(kids(b, 'meta').map(m => m.attrs), kids(a, 'meta').map(m => m.attrs))
+  assert.ok(kids(b, 'meta').some(m => m.attrs.is_group_status === 'true'))
+  await assert.rejects(() => upswgc(h.sock, PN, { text: 'x' }), /grup/)
+})
+
+test('sendHD keeps working when the message is wrapped (view once)', async () => {
+  const sent = await capture(() => h.sock.sendHD(PN, { image: IMG, viewOnce: true }))
+  assert.equal(sent.length, 2, 'the SD parent and the HD child are both sent')
+  assert.ok(sent.every(m => m.attrs.to === PN))
+})
+
+test('photo poll: one poll stanza (contenttype=image) then one linked picture message per option, each picture uploaded once', async () => {
+  let sentMsg
+  const msgs = await capture(async () => {
+    sentMsg = await h.sock.sendMessage(PN, {
+      poll: { name: 'Pilih', selectableCount: 1, values: [{ name: 'Satu', image: IMG }, { name: 'Dua', image: IMG }] }
+    })
+  })
+  assert.equal(msgs.length, 3, 'poll + 2 option pictures')
+  assert.equal(uploads.filter(u => /^\/mms\/image\//.test(u)).length, 2, 'each picture is uploaded exactly once')
+  const [poll, ...pics] = msgs
+  assert.deepEqual(kids(poll, 'meta').map(n => n.attrs), [{ polltype: 'creation', contenttype: 'image' }])
+  for (const p of pics) assert.deepEqual(kids(p, 'meta').map(n => n.attrs), [{ message_association_type: 'media_poll' }])
+  const creation = sentMsg.message.pollCreationMessageV3
+  assert.equal(creation.pollContentType, 2)
+  assert.deepEqual(creation.options.map(o => o.optionName), ['Satu', 'Dua'])
+  assert.ok(creation.options.every(o => /^[0-9a-f]{64}$/.test(o.optionHash)))
+  assert.notEqual(creation.options[0].optionHash, creation.options[1].optionHash, 'the name is part of the hash')
+})
+
+test('photo poll hash: sha256(sha256hex(name) + base64(fileSha256)), matches a real dump', async () => {
+  const { getPollOptionHash } = await import('../../lib/index.js')
+  const fileSha256 = Buffer.from('MzDRKbdDJivTbe5sV8HXH9e+a3XAbhENKdIqxOe29TE=', 'base64')
+  assert.equal(getPollOptionHash('Gambar 1', fileSha256), '7f48f6a027e3807b87d39a9034839848ab088f94f3453ff678a090b48e244010')
+})
+
+test('text-only and mixed polls: plain poll keeps polltype only, a mixed poll still sends pictures just for the options that have one', async () => {
+  const plain = await one(() => h.sock.sendMessage(PN, { poll: { name: 'p', selectableCount: 1, values: ['a', 'b'] } }))
+  assert.deepEqual(kids(plain, 'meta').map(n => n.attrs), [{ polltype: 'creation' }])
+  const mixed = await capture(() => h.sock.sendMessage(PN, { poll: { name: 'p', selectableCount: 1, values: ['teks', { name: 'foto', image: IMG }] } }))
+  assert.equal(mixed.length, 2, 'poll + 1 picture')
+})

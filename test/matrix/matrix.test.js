@@ -18,7 +18,7 @@ const groups = { [G]: { id: G, subject: 'g', addressingMode: 'lid', owner: '2266
 const NEEDS_REAL_SERVER = new Set([
   'communityGetInviteInfo', 'communityMetadata', 'communityUpdateDescription', 'refreshMediaConn', 'updateCoverPhoto',
   'waUploadToServer', 'productCreate', 'productUpdate', 'resyncAppState', 'revokeNewsletterStatus', 'sendNewsletterStatus',
-  'sendNewsletterStatusReaction', 'updateMediaMessage'
+  'sendNewsletterStatusReaction', 'updateMediaMessage', 'sendAudioSticker', 'sendStAudioMessage'
 ])
 
 test('every public socket method runs without a code defect', { timeout: 600000 }, async () => {

@@ -9,7 +9,11 @@ export type LidMappingUpdateResult = {
     event: 'lid-mapping.update';
     data: BaileysEventMap['lid-mapping.update'];
 };
-export type SyncActionResult = ContactsUpsertResult | LidMappingUpdateResult;
+export type UsernameMappingUpdateResult = {
+    event: 'username-mapping.update';
+    data: BaileysEventMap['username-mapping.update'];
+};
+export type SyncActionResult = ContactsUpsertResult | LidMappingUpdateResult | UsernameMappingUpdateResult;
 /**
  * Process contactAction and return events to emit.
  * Pure function - no side effects.

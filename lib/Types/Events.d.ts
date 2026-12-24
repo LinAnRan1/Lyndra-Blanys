@@ -3,6 +3,7 @@ import { proto } from '../../WAProto/index.js';
 import type { AuthenticationCreds, LIDMapping } from './Auth.js';
 import type { WACallEvent } from './Call.js';
 import type { Chat, ChatUpdate, PresenceData } from './Chat.js';
+import type { UsernameNotification } from '../Utils/username-notification.js';
 import type { Contact } from './Contact.js';
 import type { GroupMetadata, GroupParticipant, ParticipantAction, RequestJoinAction, RequestJoinMethod } from './GroupMetadata.js';
 import type { Label } from './Label.js';
@@ -44,6 +45,15 @@ export type BaileysEventMap = {
     /** update the given chats */
     'chats.update': ChatUpdate[];
     'lid-mapping.update': LIDMapping;
+    /** a LID got, changed or lost its username (`username: null` when it was deleted) */
+    'username-mapping.update': {
+        lid: string;
+        username: string | null;
+    };
+    /** parsed username notification (set, delete, update, account sync) */
+    'username.update': UsernameNotification & {
+        id: string | null;
+    };
     /** delete chats with given ID */
     'chats.delete': string[];
     /** presence of contact in a chat updated */

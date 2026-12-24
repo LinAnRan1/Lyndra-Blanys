@@ -110,17 +110,24 @@ export const makeNewsletterSocket = (config: SocketConfig) => {
 				viewer_metadata?: unknown
 			}>(
 				{
-					input: { key: channelId, type: 'INVITE', view_role: 'GUEST' },
-					fetch_viewer_metadata: true,
+					// the current METADATA query id rejects the short variable set (Bad Request),
+					// so every fetch_* flag is sent, same shape as newsletterMetadataDetailed
+					fetch_creation_time: true,
 					fetch_full_image: true,
-					fetch_creation_time: true
+					fetch_viewer_metadata: true,
+					fetch_pinned_messages: false,
+					fetch_status_metadata: false,
+					fetch_wamo_sub: false,
+					input: { key: channelId, type: 'INVITE' }
 				},
 				QueryIds.METADATA,
 				XWAPaths.xwa2_newsletter_metadata
 			)
 
 			const thread = result?.thread_metadata
+			const protobuf = (result as { __protobuf?: unknown } | undefined)?.__protobuf
 			return {
+				...(protobuf ? { protobuf } : {}),
 				id: result?.id,
 				state: result?.state?.type,
 				creation_time: Number(thread?.creation_time) || 0,

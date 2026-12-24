@@ -45,6 +45,12 @@ export class WebSocketClient extends AbstractSocketClient {
 			return
 		}
 
+		// a socket that is already closed never emits 'close' again, waiting for it would hang forever
+		if (this.socket.readyState === WebSocket.CLOSED) {
+			this.socket = null
+			return
+		}
+
 		const closePromise = new Promise<void>(resolve => {
 			this.socket?.once('close', resolve)
 		})

@@ -12,7 +12,8 @@ export declare const CallState: Readonly<{
     Ending: 13;
 }>;
 export declare class ActiveCall extends EventEmitter {
-    readonly callId: string;
+    callId: string;
+    linkToken?: string;
     readonly state: number;
     groupJid?: string;
     end(): void;
@@ -28,6 +29,20 @@ export declare class ActiveCall extends EventEmitter {
     startScreenShare(): unknown;
     stopScreenShare(): unknown;
     isScreenShare(): boolean;
+    sendReaction(emoji: string): unknown;
+    raiseHand(raised?: boolean): unknown;
+    requestVideoUpgrade(): unknown;
+    acceptPeerVideo(jid: string): unknown;
+    setVideoMute(muted?: boolean): unknown;
+    pauseVideo(): unknown;
+    resumeVideo(): unknown;
+    muteParticipant(jid: string): unknown;
+    removeParticipant(jid: string): unknown;
+    admit(jid: string): unknown;
+    deny(jid: string): unknown;
+    admitAll(): unknown;
+    setWaitingRoom(enabled: boolean): unknown;
+    info(): unknown;
     enqueue(source: string | string[]): number;
     skip(): boolean;
     queued(): number;
@@ -45,7 +60,17 @@ export interface VoipClientOptions {
     storageDir?: string;
     ffmpegPath?: string;
 }
+export interface VoipCallLinkOptions {
+    video?: boolean;
+    lobbyEntryType?: number;
+    username?: string;
+}
 export interface VoipCallOptions {
+    lightweight?: boolean;
+    scheduleId?: string;
+    callFromUI?: number;
+    lobbyEntryType?: number;
+    username?: string;
     durationMs?: number;
     audioSource?: string;
     playlist?: string[];
@@ -61,6 +86,8 @@ export interface VoipCallOptions {
 export interface VoipGroupCallOptions extends VoipCallOptions {
     participants?: string[];
     metadata?: any;
+    force?: boolean;
+    preferPn?: boolean;
 }
 export interface VoipCallInvite {
     callId: string;
@@ -79,6 +106,10 @@ export declare class VoipClient {
     call(phoneNumber: string, options?: VoipCallOptions): Promise<ActiveCall>;
     callGroup(groupJid: string, options?: VoipGroupCallOptions): Promise<ActiveCall>;
     joinGroupCall(invite: VoipCallInvite, options?: VoipCallOptions): Promise<ActiveCall>;
+    joinLink(token: string, options?: VoipCallOptions & VoipCallLinkOptions): Promise<ActiveCall>;
+    previewCallLink(token: string, options?: VoipCallLinkOptions): unknown;
+    joinCallLink(): unknown;
+    previewAndJoinCallLink(token: string, options?: VoipCallLinkOptions): unknown;
     acceptCall(isMicEnabled?: boolean): void;
     disconnect(): void;
     resetCallState(): void;

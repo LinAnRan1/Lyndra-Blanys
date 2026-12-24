@@ -83,6 +83,10 @@ export type SocketConfig = {
 	inlineSenderKeyDistribution?: boolean
 	/** turn on AnchorGuard, the anti force-close guard (default false). Sets `sock.anchorGuard` */
 	AnchorGuard?: boolean
+	/** capture every incoming view-once as it arrives (default false). Adds `sock.viewOnce`, `sock.readViewOnce(ref)` and `sock.sendRvo(jid, ref, { quoted })`, see docs/GUIDE.md */
+	viewOnceCache?: boolean | import('../Utils/view-once-socket.js').ViewOnceCacheOptions
+	/** watch contact statuses: `true` marks them as seen, or pass `{ view, react, emojis, delayRangeMs, ... }` (default off) */
+	autoStatus?: boolean | import('../Utils/status-seen.js').AutoStatusOptions
 	/** print errors from socket methods, decrypt failures and connection closes to the console (default false). `true` or options; sets `sock.bugLogs`, see docs/BUGLOGS.md */
 	bugLogs?: boolean | import('../BugLogs/index.js').BugLogsConfig
 	/** options for AnchorGuard, see docs/ANCHORGUARD.md */

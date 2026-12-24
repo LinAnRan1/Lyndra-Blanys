@@ -16,6 +16,16 @@ Verification levels used below:
 
 ---
 
+## Private Relay, voice notes and media info
+
+| Feature | Level |
+|---|---|
+| `sendPrivateRelay`, `deviceFilter`, `rotateSenderKey` | **Offline**: stanzas checked against a local socket, never sent to a server |
+| `noSelfSync` | **Offline** |
+| `{ audio, ptt: true }` conversion to Ogg/Opus | **Offline**: the converted file is real Opus; playback in WhatsApp is not confirmed here |
+| `getMediaInfo` (view-once) | **Offline**; WhatsApp may strip the key from quoted view-once media |
+| `pin` with `time: 0` | **Derived** |
+
 ## Newsletter status
 
 `sendNewsletterStatus`, `sendNewsletterStatusReaction`, `revokeNewsletterStatus`,
@@ -115,7 +125,9 @@ text poll and may be mixed with image options.
 **Verification: Offline.** The proto is verified — `pollContentType: IMAGE` with per
 option hashes. One detail is inferred rather than read: the option hash is
 `sha256(sha256hex(name) + base64(fileSha256))`, and the base64 representation of the
-file hash is the part that was not directly observable in the bundle.
+file hash is the part that was not directly observable in the bundle. The same formula reproduces
+the option hashes of a photo poll that another library sent and a phone rendered correctly
+(two options, both matched); the votes cast on such a poll are still unobserved.
 
 ### Channel poll votes
 
@@ -206,6 +218,8 @@ notice: read the current value from `fetchUserNotices` before advancing it.
 ---
 
 ## WAProto additions
+
+The schema follows WhatsApp Web 2.3000.1056008220. Definitions this project carried that the new schema does not have (for example `LIDMigrationMapping`, `Message.MediaKeyDomain`) were kept, and fields that the schema renamed use the new names.
 
 Four Message types the Web bundle declares and `WAProto` did not:
 
@@ -342,6 +356,15 @@ Commits are made as the repository owner. Push uses `GH_PAT` when that secret ex
 falls back to `GITHUB_TOKEN` otherwise; with the fallback the commit is still authored by
 the owner, it is simply pushed by Actions. Run it by hand from the Actions tab with
 `apply: false` to get the report without any changes.
+
+### Call controls
+
+`ActiveCall.sendReaction`, `raiseHand`, `requestVideoUpgrade`, `acceptPeerVideo`,
+`setVideoMute`, `muteParticipant`, `removeParticipant`, `admit`/`deny`/`admitAll`,
+`setWaitingRoom`, `info`, and `VoipClient.previewCallLink`/`joinCallLink`/
+`previewAndJoinCallLink` call commands the bundled WhatsApp Web WASM engine already has.
+Tests check that each one reaches the engine with the right arguments; none has been run
+in a real call.
 
 ---
 

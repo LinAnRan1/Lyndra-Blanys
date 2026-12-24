@@ -165,6 +165,7 @@ Baru di sini? Ini seluruh library dalam satu pandangan. Tiap baris menaut ke bag
   - [Penindakan](#penindakan)
 - [Username & Info](#-username--info)
   - [Username](#username)
+  - [Username ↔ LID](#username--lid)
   - [Info / Status Teks](#info--status-teks)
   - [Pemberitahuan Ketentuan Layanan](#pemberitahuan-ketentuan-layanan)
   - [Daftar Opt-Out Pemasaran](#daftar-opt-out-pemasaran)
@@ -636,7 +637,69 @@ Dari situ `store.chats`, `store.contacts`, `store.messages`, dan `store.groupMet
 
 ---
 
+### Keamanan dan pemulihan sesi
+
+Berlaku untuk semua penyimpanan auth (`useMultiFileAuthState`, `useSingleFileAuthState`, SQLite, MongoDB, MySQL, PostgreSQL, Redis, NekoDB):
+
+- **Kredensial rusak tidak diganti identitas baru.** Kalau `creds.json` (atau file single-file) ada tapi tidak bisa dibaca, `useMultiFileAuthState` / `useSingleFileAuthState` melempar error `failed to read auth file …` dan file dibiarkan apa adanya supaya bisa kamu periksa. Identitas baru dibuat hanya kalau filenya memang belum ada.
+- **Penulisan atomik.** File ditulis ke file sementara lalu di-rename, jadi crash di tengah tulis tidak meninggalkan file setengah jadi. File auth dibuat dengan izin `0600`, folder `0700`.
+- **Cache tidak berbeda dari penyimpanan.** `makeCacheableSignalKeyStore` menulis ke penyimpanan lebih dulu; kalau gagal, cache tidak berubah. Kunci yang dihapus (`null`) ikut dihapus dari cache.
+- **Single-file**: `saveCreds()` menunggu sampai tertulis ke disk, dan ada `flush()` serta `close()`. Kegagalan tulis di latar belakang muncul di `flush()`.
+- **File kunci Signal yang rusak** dianggap tidak ada, sehingga hanya sesi perangkat itu yang dibangun ulang lewat retry. Sesi lain tidak ikut dihapus.
+- **BAD MAC / No Session Record**: alasan gagal dekripsi dikirim ke pengirim di retry receipt (`error`), dan sesi hanya dibangun ulang untuk perangkat yang bermasalah pada pesan 1:1. Kegagalan pesan grup ditangani lewat Sender Key, tidak menyentuh sesi pribadi.
+
+### Reconnect tanpa loop (`getDisconnectAction`)
+
+```js
+let attempt = 0
+sock.ev.on('connection.update', ({ connection, lastDisconnect }) => {
+  if (connection === 'open') attempt = 0
+  if (connection !== 'close') return
+  const act = getDisconnectAction(lastDisconnect, { attempt })
+  console.log('[DISCONNECT]', act.code, act.reason, act.message)
+  if (act.clearSession) console.log('Login tidak valid: hapus folder session lalu pairing ulang.')
+  if (act.reconnect) { attempt++; setTimeout(startBot, act.delayMs) }
+})
+```
+
+Kode 401 menghentikan reconnect dan menandai `clearSession`. Kode 500 (`badSession`), 440 (sesi dipakai instance lain) dan 403 juga tidak di-loop. 515 (restart setelah pairing) langsung connect lagi, sisanya pakai jeda yang membesar dan berhenti setelah 8 percobaan. Kode 500 juga dipakai untuk penutupan yang tidak dikenali, jadi sesi tidak dihapus otomatis untuk kode itu.
+
+### Batas memori (store, cache, media)
+
+`makeInMemoryStore` sekarang punya batas bawaan supaya tidak tumbuh tanpa akhir: 5000 pesan per chat, 10000 chat, 20000 kontak, 4096 metadata grup, 5000 presence, 10000 label association. Semuanya bisa diubah:
+
+```js
+const store = makeInMemoryStore({ maxMessagesPerChat: 1000, maxContacts: 5000 })
+const unbind = store.bind(sock.ev) // melepas semua listener-nya
+store.close() // melepas listener dan mengosongkan isi store
+```
+
+Cache internal juga diberi `max` (pemetaan LID, retry, sesi yang dimigrasi), `TTLCache` membuang entri kedaluwarsa sendiri, dan timer permintaan ke HP dibatasi 1024. Konversi media (stiker audio, wallpaper tema) menolak input di atas 64 MB (audio 16 MB) dan output ffmpeg di atas 16 MB dengan error 413, lalu menghentikan proses ffmpeg dan menutup stream-nya.
+
+Query `groupMetadata` yang jalan bersamaan untuk grup yang sama digabung jadi satu permintaan, jadi kirim banyak pesan sekaligus ke satu grup tidak memicu `rate-overlimit` dari query berulang. Tetap pasang `cachedGroupMetadata` kalau kirimnya sering.
+
+### Identitas browser (`Browsers.*`)
+
+`Browsers.appropriate('Chrome')` memilih identitas dari OS tempat bot jalan (Linux → Ubuntu, macOS → Mac OS, Windows → Windows, Termux → Android). Nama browser dan versi OS divalidasi; kalau tidak valid dipakai bawaan OS itu (misalnya Ubuntu 22.04.4, Android 14.0.0), dan kalau masih gagal `['Ubuntu', 'Chrome', '22.04.4']`.
+
+Identitas Android dikenali di indeks 0 maupun 1 (`Browsers.android('Chrome')` dan `['Android', 'Chrome', '14.0.0']`): koneksi memakai platform Android tanpa `webInfo`, dan registrasi memakai tipe `ANDROID_PHONE`. Jalur ini eksperimental dan keluar peringatan di log.
+
+> [!WARNING]
+> Di Termux `Browsers.appropriate` sekarang menghasilkan identitas Android. Sesi yang dulu dipasangkan sebagai klien web bisa ditolak waktu login dengan identitas yang berbeda. Kalau itu terjadi, pasang ulang sesinya, atau pakai `Browsers.ubuntu('Chrome')` secara eksplisit.
+
 ## 🔐 Kode Pairing
+
+### Base pairing satu file (`Example/pairing-base.js`)
+
+Satu file dari pairing sampai tersambung: kunci satu-proses (cegah dua instance dengan session sama), socket lama dimatikan sebelum membuat yang baru, kode pairing diminta sekali per jalan, dan reconnect lewat `getDisconnectAction`.
+
+```bash
+NOMOR=6281234567890 node Example/pairing-base.js
+```
+
+`requestPairingCode` menunggu handshake Noise selesai sebelum mengirim, jadi tidak perlu `setTimeout`. Kalau permintaan gagal terkirim, `creds` dikembalikan seperti semula. Kalau kode sudah terkirim tapi belum dimasukkan lalu koneksi terputus, koneksi berikutnya melakukan registrasi ulang, bukan login.
+
+Kalau kamu pairing lewat QR dan server mengirim `companion_reg_refresh` selagi QR masih tampil, adv secret diganti dan QR digambar ulang dengan ref yang sama (event `connection.update` dengan `qr` baru). Notifikasi ini diabaikan kalau pairing sudah berjalan. Log `info` mencatat tahap `link_code_companion_reg` yang diterima dan `companion_finish accepted` saat perangkat terdaftar, jadi kelihatan di tahap mana pairing berhenti.
 
 Kode pairing bisa diminta setelah socket dibuat.
 
@@ -1858,6 +1921,8 @@ Node `<biz>` itu paruh yang lain, dan library ini sudah mengirimnya. Kalau butto
 ```
 
 `v="9" name="mixed"` itu atribut stanza, tidak berhubungan dengan `messageVersion` di protobuf — yang tetap harus `1`. Dengan node-nya menyebut `mixed`, nama flow apa pun yang dihasilkan button-mu diterima, jadi constraint button di atas satu-satunya yang masih bisa gagal.
+
+Nama `<native_flow>` di node biz mengikuti tombol pertama yang valid (satu `cta_copy` dikirim sebagai `cta_copy`, bukan `mixed`); `mixed` hanya untuk carousel, tombol yang tidak dikenal, atau daftar yang melanggar aturan pengelompokan di bawah. Fungsinya `getNativeFlowName(content)` dan berlaku untuk `sendMessage`, `getBizBinaryNode`, `Button.send` dan `sendA2UI`. Nama tombol seperti `constructor` tidak lagi dianggap flow.
 
 `nativeFlowButtonsViolateConstraints` diekspor supaya kamu bisa memeriksa sendiri satu daftar terhadap aturan Web, dan menyerahkan daftar yang melanggar akan mencatat peringatan yang menyebutkan batasnya dan jenis yang ditemukannya. Itu peringatan dan bukan error justru karena aplikasi tetap menggambarnya: anggap sebagai "ini akan kosong bagi siapa pun yang membaca di desktop", bukan "ini rusak".
 
@@ -3104,6 +3169,141 @@ console.log(info.sections)
 
 ---
 
+## 🔊 Stiker Audio
+
+Stiker yang membawa suara (`audioStickerMessage`): satu stiker gambar dengan satu pesan audio di dalamnya.
+
+**Mengirim**
+
+```js
+// gambar webp + suara
+await sock.sendMessage(jid, { audioSticker: { sticker: fs.readFileSync('./stiker.webp'), audio: fs.readFileSync('./suara.ogg') } })
+
+// gambar biasa (jpg/png) atau video juga boleh: diubah ke webp, suara apa pun diubah ke ogg/opus
+await sock.sendAudioSticker(jid, { image: './foto.png', audio: './lagu.mp3' })
+await sock.sendAudioSticker(jid, { video: './klip.mp4', audioUrl: 'https://contoh.com/suara.mp3' })
+```
+
+`sendStAudioMessage` adalah nama lain dari `sendAudioSticker`. Opsi tambahan: `seconds`, `mimetype`, `stickerOptions`, `audioOptions`. Mengubah gambar, video, atau audio memerlukan `fluent-ffmpeg` + ffmpeg (dan `sharp` atau `@napi-rs/image` untuk gambar biasa). Kalau gambar sudah webp dan suara sudah ogg/opus, tidak ada yang diubah.
+
+**Membaca dan mengunduh**
+
+```js
+import { getAudioSticker, isAudioSticker, downloadAudioSticker } from 'lyndra-blanys'
+
+if (isAudioSticker(msg)) {
+  const { seconds, animated } = getAudioSticker(msg)
+  const { sticker, audio } = await downloadAudioSticker(msg) // dua Buffer
+}
+```
+
+`getMediaInfo(msg)` pada pesan seperti ini mengembalikan `type: 'stickerMessage'` dan `audioSticker` berisi alamat unduh, kunci, dan durasi suaranya. Stanza dikirim dengan `mediatype="sticker"`.
+
+## 🎨 Tema Grup
+
+Mengganti tema obrolan grup (warna, bubble, atau wallpaper). Hanya untuk grup.
+
+```js
+await sock.setThemeGroup(jid, 'example')                       // daftar tema + contoh pakai
+await sock.setThemeGroup(jid, { theme: 'pink' })               // tema bawaan WhatsApp
+await sock.setThemeGroup(jid, { bubble: 'royal-blue' })        // warna bubble
+await sock.setThemeGroup(jid, { theme: 'pink', bubble: 'royal-blue-tonal' })
+await sock.setThemeGroup(jid, '#ff69b4')                       // warna solid (hex atau nama: pink, biru, ungu, hitam, hijau, merah, kuning, oren, putih)
+await sock.setThemeGroup(jid, { theme: './wallpaper.jpg', bubble: 'pink-tonal', dimLevel: 0.2 })  // wallpaper: path, URL, atau Buffer
+await sock.setThemeGroup(jid, { animatedWallpaper: 'aurora', bubble: 'pink', dimLevel: 0.2 })  // wallpaper animasi resmi
+await sock.setThemeGroup(jid, { reset: true })                 // kembali ke default
+```
+
+- Nama tema: `default`, `whatsapp-green`, `pearl-indigo`, `tyrian-purple`, `sunset-orange`, `merino-teal`, `royal-blue`, `dark-cerulean`, `charcoal-green`, `persian-plum`, `dune-mono`, `default-blue`, `default-mono`, `sky-blue`, `brown`, `cream`, `emerald`, `lemon`, `lime`, `pink`, `red`, `sunrise-orange`, `warm-yellow`. Tambahkan `-tonal` untuk gaya Tonal, dan `-minimal` untuk `pearl-indigo`, `default-blue`, `default-mono`, `sky-blue`.
+- Wallpaper stok resmi WhatsApp (86 buah, tanpa unggah): `{ theme: 'wallpaper_bloom', dimLevel: 0.2 }`. Akhiran `_001` tidak perlu ditulis. Contoh lain: `wallpaper_neon_dusk`, `wallpaper_space`, `wallpaper-00012`. Daftar lengkap ada di `setThemeGroup(jid, 'example')` (kunci `themes`, yang berawalan `wallpaper`).
+- Wallpaper animasi: `gradient`, `iridescent`, `aurora`, `lava-lamp` (atau `lavaLamp`). Tidak ada media yang diunggah.
+- `dimLevel` berlaku untuk wallpaper gambar dan animasi: 0 tanpa peredupan, 0.2 redup 20%, 0.5 redup 50%, 1 maksimum. Kalau tidak diisi, tidak dikirim dan WhatsApp memakai nilai bawaannya (0). Di luar 0–1 ditolak.
+- Tema bernama dan bubble yang berbeda dikirim sebagai dua pesan, jadi hasilnya bisa berupa array.
+- Wallpaper GIF atau video diambil satu frame dan dikirim sebagai JPEG. Ini memerlukan ffmpeg.
+- Nama lain: `setThemGroup` dan `setTgemGroup`.
+
+## 👁️ View-Once
+
+WhatsApp tidak mengirim isi view-once ke sesi dengan identitas web. Bot dengan `browser: ['Ubuntu','Chrome','20.0.04']` hanya menerima stub (`messageStubType` 2, tanpa `message`), jadi tidak ada yang bisa disimpan.
+
+**Identitas Android setelah terdaftar**
+
+```js
+import { Browsers } from 'lyndra-blanys'
+browser: state.creds.registered ? Browsers.android('13') : ['Ubuntu', 'Chrome', '20.0.04']
+```
+
+Pakai identitas web saat pairing (kode pairing gagal dengan identitas Android), lalu Android sesudah terdaftar.
+
+**Simpan pesan yang masuk**, supaya `getMessage` dan perintah `.vv` bisa menemukannya lagi. Bot harus online saat view-once datang.
+
+**Membaca dan mengunduh**
+
+```js
+import { getViewOnce, downloadViewOnce, isViewOnceStub } from 'lyndra-blanys'
+
+if (isViewOnceStub(m)) { /* hanya stub: cek identitas Android */ }
+const info = getViewOnce(quotedMessage)           // { type, media, viewOnce } atau null
+const { buffer, type, mimetype, caption, ptt } = await downloadViewOnce(quotedMessage)
+```
+
+`getViewOnce` membuka `viewOnceMessage`, `viewOnceMessageV2`, `viewOnceMessageV2Extension`, `ephemeralMessage`, dan pembungkus caption. Balas view-once SEBELUM dibuka di HP, karena setelah dibuka WhatsApp bisa menghapus filenya.
+
+### Menyimpan view-once yang masuk
+
+`ViewOnceExtractor` mengingat isi view-once (foto, video, suara, atau teks) begitu pesannya masuk, supaya masih bisa dibaca setelah dibuka di HP. Satu objek per socket; isinya hilang setelah `ttl` (bawaan 1 jam) dan maksimal `maxEntries` (bawaan 200).
+
+```js
+import { ViewOnceExtractor } from 'lyndra-blanys'
+const vo = new ViewOnceExtractor({ ttl: 60 * 60 * 1000 })
+
+sock.ev.on('messages.upsert', ({ messages }) => {
+  for (const m of messages) vo.cacheIncoming(m).catch(() => {})   // hanya view-once dari orang lain yang disimpan
+})
+
+// nanti, saat ada yang membalas view-once itu:
+const got = await vo.extract(storedOrQuotedMessage)  // { mediaType, buffer | text, mimetype, caption, ptt, sender, chat }
+```
+
+Tanpa cache, `extract` mengunduh saat itu juga, dan itu gagal kalau file sudah dihapus WhatsApp. Selain itu: `get(msg)`, `isViewOnce(msg)`, `prune()`, `clear()`, `size`.
+
+### RVO bawaan socket (`viewOnceCache`)
+
+Tanpa menulis hook sendiri: `viewOnceCache` **nyala bawaan**, jadi setiap view-once yang masuk langsung dibaca dan disimpan (login jadi Android, lihat `spoofAndroid`). Matikan dengan `viewOnceCache: false`; method `sock.rvo` / `sendRvo` tetap ada tapi menolak dengan pesan penjelasan.
+
+```js
+const sock = makeWASocket({ auth, browser: Browsers.android('Chrome'), viewOnceCache: true })
+// atau: viewOnceCache: { ttl: 3600000, maxEntries: 50, onCache: (msg, c) => {}, onStub: msg => {} }
+
+// reply ke view-once -> kirim ulang isinya
+await sock.sendRvo(m.chat, m, { quoted: m })        // m yang membalas view-once, atau { id } / id biasa
+// atau ambil datanya saja
+const got = await sock.readViewOnce(m)              // { mediaType, buffer | text, mimetype, caption, ptt }
+```
+
+Aturannya: hanya view-once yang **masuk setelah socket jalan** yang bisa dibaca (media di kutipan balasan sudah dikosongkan WhatsApp), dicari lewat id pesan sehingga beda alamat LID/nomor tidak masalah, dan `readViewOnce` menunggu unduhan yang masih berjalan. Bawaannya mati (`false`) karena tiap view-once diunduh begitu masuk.
+
+**Kalau server cuma mengirim placeholder kosong** (`<unavailable type="view_once">`, biasanya untuk perangkat tertaut berjenis Web), socket otomatis meminta HP utama mengirim pesannya lagi lewat peer data operation (`placeholderResend`, bawaan nyala). Kalau view-once belum pernah tertangkap (misalnya masuk sebelum capture nyala), `readViewOnce` / `sendRvo` juga meminta salinannya ke HP saat itu juga, asalkan chat-nya diketahui (dari `ref.chat`, `ref.key.remoteJid`, atau argumen `chat`). Jawaban HP dikaitkan ke id aslinya, jadi `readViewOnce(idAsli)` tetap jalan; ia menunggu sampai `resendTimeoutMs` (bawaan 15 detik) lalu melempar error 424 kalau HP tidak menjawab. Syaratnya HP utama online dan masih menyimpan pesannya.
+
+```js
+viewOnceCache: { placeholderResend: true, resendTimeoutMs: 15000, spoofAndroid: true }
+```
+
+`spoofAndroid` **nyala otomatis** begitu `viewOnceCache` aktif: payload **login** (bukan pairing) berstatus Android tanpa mengubah `browser`, supaya server mengirim isi view-once penuh, bukan placeholder kosong. Matikan dengan `spoofAndroid: false`. Berlaku setelah socket di-restart (login ulang). Belum terbukti di server asli dari sini; lihat `onStub` kalau masih kosong.
+
+**Jalan pintas:** `await sock.rvo(m)` membaca view-once yang di-reply `m` dan mengirimnya ke chat yang sama (mengutip `m`). `sock.rvo(m, { to: jid })` mengirim ke tempat lain (misalnya owner).
+
+**Diagnosa:** `sock.rvoInfo()` mengembalikan `{ loginAs: 'android' | 'web', cached, captured, stubs, resendRequested, resendAnswered, failed, lastStubAt, lastCapturedAt }`. `loginAs: 'web'` berarti login terakhir memakai identitas Web (server cenderung mengirim placeholder kosong); `stubs` naik terus sementara `captured` tetap 0 berarti view-once datang tanpa isi.
+
+**Setara plugin RVO (semua opsi di `viewOnceCache`):**
+- Snapshot pesan mentah tepat setelah didekode (sebelum diproses apa pun). Kalau salinan yang di-upsert kehilangan info media, capture jalan dari snapshot ini.
+- Reply dicocokkan lewat **sha256 media**, lalu **hash thumbnail** dari preview kutipan, jadi tetap ketemu walau id reply tidak cocok (atau tidak ada sama sekali).
+- `recentFallback: true` (mati bawaan): pilihan terakhir, ambil view-once terbaru sejenis di chat itu. Bisa salah ambil kalau banyak view-once masuk, makanya opt-in.
+- Unduhan gagal karena URL kedaluwarsa: otomatis `updateMediaMessage` (reupload) sekali, lalu unduh ulang.
+- Masih gagal: `thumbnailFallback` (bawaan nyala) menyimpan gambar preview. `readViewOnce` mengembalikan `{ thumbnailOnly: true, error, originalType }` dan `sendRvo` mengirim thumbnail dengan keterangan kenapa.
+- Video bulat (`ptvMessage`) ikut ditangkap dan dikirim ulang sebagai `ptv`.
+- Hal yang sengaja tidak ada: kirim ke owner, alias command, dan patch global `proto` (itu urusan handler / terlalu invasif).
+
 ## 🖼️ Pesan Album
 
 Mengirim beberapa gambar atau video sebagai satu album.
@@ -3416,6 +3616,27 @@ await sock.sendMessage(groupJid, {
   }
 }
 ```
+
+#### `sock.upswgc`: posting status grup siap pakai
+
+Bawaan socket, tanpa config. Satu grup, beberapa grup, atau semua grup yang dimasuki akun:
+
+```js
+await sock.upswgc(m.chat, { text: 'halo grup' })                       // satu grup
+await sock.upswgc([g1, g2], { image: buffer, caption: 'tes' })        // beberapa grup
+const r = await sock.upswgc('all', { text: 'info' }, { delayMs: 1500, exclude: [g1] })
+// r = { total, sent, failed, results: [{ jid, ok, error? }] }  satu hasil per grup, gagal satu tidak menghentikan yang lain
+
+await sock.upswgc(m.chat, { from: m })                                // media dari pesanmu, atau dari pesan yang di-reply
+await sock.upswgc(m.chat, { from: m, text: 'caption baru' })
+await sock.upswgc(m.chat, { text: 'warna' }, { style: { backgroundColor: '#7C3AED', textColor: '#FFFFFF' } })
+```
+
+- `from: m` mengambil media (gambar, video, audio) dari `m` sendiri, kalau tidak ada dari pesan yang di-reply, lalu mengunduhnya sendiri. Jadi tidak perlu `m.quoted.download()` dari handler.
+- Audio **selalu jadi voice note**: Ogg/Opus dipakai apa adanya, audio lain (mp3, m4a, ...) dikonversi dengan ffmpeg. Tanpa ffmpeg di server, audio non-opus dikirim apa adanya (bisa tidak bunyi).
+- `onProgress({ jid, ok, index, total, error })` dipanggil per grup; `delayMs` bawaan 1500.
+- Izin (siapa yang boleh `all`) tetap urusan handler-mu, library tidak mengeceknya.
+- `sock.sendGroupStatus` dan `sock.swgc(jid, content)` yang lama tetap ada dan tidak berubah.
 
 #### Font apa saja yang bisa dipakai status grup
 
@@ -4103,6 +4324,35 @@ displayUsername('lyndra')            // '@lyndra'
 ```
 
 `@` di depan dilepas untukmu, jadi `setUsername('@lyndra')` dan `setUsername('lyndra')` itu panggilan yang sama.
+
+### Username ↔ LID
+
+Username disimpan per LID di store sesi (namespace `username-mapping`), sama seperti pemetaan LID ↔ nomor. Isinya dua arah, tidak peduli huruf besar-kecil.
+
+```js
+const lid = await sock.getLIDForUsername('@lyndra')        // '123456789@lid'
+const name = await sock.getUsernameForLID('123456789@lid') // 'lyndra'
+```
+
+Dua fungsi itu membaca penyimpanan dulu. Kalau belum ada, mereka bertanya ke server lewat USync dan menyimpan jawabannya. `getUsernameForLID` hanya menerima LID, jid nomor langsung `null` tanpa ke server.
+
+Mapping dipelajari sendiri dari pesan masuk, notifikasi username, sinkron kontak, dan hasil `getUsernames` / `onWhatsAppUsername`. Username yang tidak lolos `validateUsername` diabaikan. Kalau sebuah LID ganti username, nama lama dilepas. Kalau username pindah ke LID lain, LID lama dilepas. Kalau username dihapus, dua arahnya ikut dihapus.
+
+```js
+sock.ev.on('username-mapping.update', ({ lid, username }) => {
+  // username === null berarti dihapus
+})
+
+sock.ev.on('username.update', n => {
+  // n.operation: UsernameSetNotification | UsernameDeleteNotification |
+  //              UsernameUpdateNotification | AccountSyncUsernameNotification
+  // n.id, n.username, n.displayName, n.state, n.pin, n.context, n.hash, n.self
+})
+```
+
+Di pesan, `msg.key.remoteJidUsername` dan `msg.key.participantUsername` terisi sesuai arahnya: chat pribadi masuk memakai username pengirim, chat pribadi keluar memakai username lawan bicara, grup memakai `participantUsername`. Username akunmu sendiri tidak dipakai saat `fromMe`.
+
+Catatan: `onWhatsAppUsername` menyimpan mapping hanya kalau yang ditanya satu username dan server menjawab dengan LID. Jawaban yang berupa nomor tidak disimpan.
 
 ### Info / Status Teks
 
@@ -4849,6 +5099,10 @@ const call = await voip.callGroup('12345-67890@g.us', {
 
 `callGroup` membaca daftar anggota dari metadata grupnya, menyelesaikan LID dan perangkat tiap anggota, lalu menelepon semuanya. Beri `participants` untuk menelepon sebagiannya saja, atau `metadata` kalau kamu sudah punya dan mau melewati pengambilannya.
 
+Di grup mode LID, `callGroup` melengkapi tiap anggota dengan nomornya (dari metadata grup atau pemetaan LID) sehingga `pnUserJids` ikut terisi; di uji coba, mengirim LID saja tidak membuat panggilan grupnya berdering. `preferPn: false` mematikan ini.
+
+Panggilan grup butuh **2 sampai 31 orang** selain bot. Kurang atau lebih dari itu, `callGroup` langsung melempar kesalahan yang menyebut jumlahnya; di grup yang anggotanya lebih dari 31, beri `participants` berisi sebagian saja. `force: true` melewati pemeriksaan ini.
+
 Untuk ikut ke panggilan yang dimulai orang lain, serahkan ke `joinGroupCall` apa yang disebutkan penawaran yang masuk:
 
 ```js
@@ -4861,6 +5115,44 @@ const call = await voip.joinGroupCall({
 ```
 
 Antreannya berperilaku sama di panggilan grup dan di panggilan satu lawan satu.
+
+#### Kendali di dalam panggilan
+
+`ActiveCall` meneruskan perintah ini ke mesin WASM WhatsApp Web:
+
+```js
+call.sendReaction('🔥')              // reaksi emoji
+call.raiseHand()                     // angkat tangan (raiseHand(false) untuk menurunkan)
+call.requestVideoUpgrade()           // minta ubah panggilan suara jadi video
+call.acceptPeerVideo(jid)            // terima permintaan video dari peserta
+call.setVideoMute(true)              // matikan atau nyalakan kamera
+call.pauseVideo(); call.resumeVideo()
+call.muteParticipant(jid)            // minta peserta dibisukan
+call.removeParticipant(jid)          // keluarkan peserta
+call.admit(jid); call.deny(jid)      // ruang tunggu, satu per satu
+call.admitAll()                      // atau semuanya
+call.setWaitingRoom(true)            // hidupkan atau matikan ruang tunggu
+call.info()                          // keadaan panggilan menurut mesin
+```
+
+Link panggilan dipegang klien, bukan panggilannya:
+
+```js
+await voip.previewCallLink(token, { video: true, username: 'Bot' })
+await voip.joinCallLink()
+// atau sekaligus
+await voip.previewAndJoinCallLink(token, { video: true })
+```
+
+`voip.joinLink(token, opts)` adalah versi yang mengembalikan `ActiveCall`, jadi `audioSource`, `playlist`, `durationMs`, dan `call.on('ended')` bekerja seperti di `voip.call`:
+
+```js
+const token = await sock.createCallLink('audio')
+const call = await voip.joinLink(token, { audioSource: './lagu.mp3', durationMs: 60000 })
+await sock.sendMessage(chat, { text: 'https://call.whatsapp.com/voice/' + token })
+```
+
+Semuanya melempar kesalahan kalau panggilannya sudah berakhir (atau klien belum `connect()`), dan kalau build WASM yang dipakai tidak punya perintahnya, pesannya menyebut nama perintah itu. Belum diuji ke server WhatsApp sungguhan.
 
 Tumpukannya membawa `whatsapp.wasm`, `loader.js`, dan `worker-modules.js` di bawah `lib/assets/wasm/`, jadi ia jalan langsung; `wasmPath`, `resourcesPath`, dan `wasmBinary` ada untuk saat kamu mau mengarahkannya ke build yang lebih baru, dan `storageDir` memindahkan direktori kerja mesinnya dari bawaannya di direktori temp sistem. Ia butuh `ffmpeg` untuk media keluarnya; setel `ffmpegPath` di klien atau `FFMPEG_PATH` di environment kalau binary-nya tidak ada di `PATH`.
 
@@ -4902,6 +5194,20 @@ await sock.removeProfilePicture(jid)
 ```
 
 ---
+
+## 👀 Status: Seen & React
+
+```js
+await sock.markStatusSeen(msg)                  // msg atau msg.key status orang; boleh array
+const r = await sock.statusReact(msg, '🔥')     // emoji, atau array untuk dipilih acak
+const auto = sock.enableAutoStatus({ view: true, react: true, emojis: ['🔥', '💚'], delayRangeMs: [500, 2500] })
+auto.stop()
+// atau di config socket: autoStatus: true (hanya lihat) | { view: true, react: true, emojis: ['💚'] }
+```
+
+`statusReact` mengirim reaksi lewat DM (LID dan nomor) dan lewat status broadcast (LID dan nomor), lalu mengecek ack server tiap rute. `r.routes` menunjukkan rute mana yang benar-benar diterima (misalnya error 479 untuk yang ditolak); kalau tidak ada yang diterima ia melempar error (`throwOnFail: false` untuk mendapat hasilnya saja). Opsi lain: `markSeen` (bawaan true), `ackTimeoutMs` (4000).
+
+Watcher otomatis memberi jeda acak singkat, membatasi paralel (`concurrency` 3), tidak mengulang status yang sama, melewati status lebih tua dari `maxAgeSec` (24 jam), reaksi, dan status sendiri. Callback: `onSeen`, `onReact`, `onError`. Stanza `<status>` yang masuk sekarang diproses seperti pesan (atau di-ack) alih-alih diabaikan; ini belum terbukti di server asli.
 
 ## 🧰 Ekspor Yang Berguna
 
@@ -6071,6 +6377,24 @@ Ini wajar di alur pengalamatan WhatsApp yang lebih baru. Periksa `participantAlt
 Kalau WhatsApp mengembalikan `DisconnectReason.loggedOut`, hapus sesi lokal yang tidak valid lalu pairing akunnya lagi.
 
 ---
+
+### 📢 Status dan Laporan (`sendStatus`, `sendPrivateStatus`, `sendGroupStatus`, `reportFlow`)
+
+```js
+// status biasa ke daftar penerima (teks atau pesan proto)
+await sock.sendStatus('halo', { statusJidList: ['6281234567890@s.whatsapp.net'] })
+
+// status privat: hanya perangkat yang lolos filter private relay
+await sock.sendPrivateStatus({ conversation: 'rahasia' }, { statusJidList: [jid], mode: 'include', target: [jid] })
+
+// status di dalam grup
+await sock.sendGroupStatus('1203630xxxx@g.us', 'halo grup')
+
+// laporan dengan asal alur (ReportType); sama dengan reportSpam
+await sock.reportFlow(jid, { type: 'overflow_menu_report' })
+```
+
+`statusJidList` wajib untuk `sendStatus` dan `sendPrivateStatus`. Audio lewat `swgc` otomatis dikirim sebagai voice note (`ptt`, waveform, warna latar); kirim `ptt: false` kalau tidak mau. Ini belum diuji ke server WhatsApp asli, hanya ke stanza tiruan.
 
 ## 🙏 Kredit
 

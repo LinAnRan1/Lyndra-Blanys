@@ -3,10 +3,11 @@ import { Boom } from '@hapi/boom';
 import Long from 'long';
 import { proto } from '../../WAProto/index.js';
 import type { MessageReceiptType, MessageRelayOptions, NewChatMessageCapInfo, SocketConfig, WAMessage, WAMessageKey } from '../Types/index.js';
+import { RetryReason } from '../Utils/message-retry-manager.js';
 import { type BinaryNode, type JidWithDevice } from '../WABinary/index.js';
 export declare const makeMessagesRecvSocket: (config: SocketConfig) => {
     sendMessageAck: (node: BinaryNode, errorCode?: number) => Promise<void>;
-    sendRetryRequest: (node: BinaryNode, forceIncludeKeys?: boolean) => Promise<void>;
+    sendRetryRequest: (node: BinaryNode, forceIncludeKeys?: boolean, errorCode?: RetryReason) => Promise<void>;
     rejectCall: (callId: string, callFrom: string) => Promise<void>;
     fetchMessageHistory: (count: number, oldestMsgKey: WAMessageKey, oldestMsgTimestamp: number | Long) => Promise<string>;
     requestPlaceholderResend: (messageKey: WAMessageKey, msgData?: Partial<WAMessage>) => Promise<string | undefined>;
@@ -85,19 +86,43 @@ export declare const makeMessagesRecvSocket: (config: SocketConfig) => {
     }>;
     sendHD: (jid: any, content: any, options?: {}) => Promise<WAMessage>;
     sendImgVid: (jid: any, content: any, options?: {}) => Promise<WAMessage>;
+    sendAudioSticker: (jid: any, content: any, options?: {}) => Promise<WAMessage>;
+    sendStAudioMessage: (jid: any, content: any, options?: {}) => Promise<WAMessage>;
+    setThemeGroup: (jid: any, content: any, options?: {}) => Promise<WAMessage | WAMessage[] | {
+        themes: Readonly<Record<string, string>>;
+        bubbles: Readonly<Record<string, string>>;
+        animatedWallpapers: Readonly<Record<string, string>>;
+        usage: string[];
+    } | undefined>;
+    setThemGroup: (jid: any, content: any, options?: {}) => Promise<WAMessage | WAMessage[] | {
+        themes: Readonly<Record<string, string>>;
+        bubbles: Readonly<Record<string, string>>;
+        animatedWallpapers: Readonly<Record<string, string>>;
+        usage: string[];
+    } | undefined>;
+    setTgemGroup: (jid: any, content: any, options?: {}) => Promise<WAMessage | WAMessage[] | {
+        themes: Readonly<Record<string, string>>;
+        bubbles: Readonly<Record<string, string>>;
+        animatedWallpapers: Readonly<Record<string, string>>;
+        usage: string[];
+    } | undefined>;
     resetGroupSenderKey: (jid: any) => Promise<{
         jid: string;
         cleared: number;
         devices: string[];
     }>;
     removeMemberLabel: (jid: any) => any;
+    sendPrivateRelay: (jid: any, message: any, options?: {}) => Promise<any>;
+    sendStatus: (message: any, options?: {}) => Promise<any>;
+    sendPrivateStatus: (message: any, options?: {}) => Promise<any>;
+    sendGroupStatus: (jid: any, message: any, options?: {}) => Promise<any>;
     userDevicesCache: import("../Types/index.js").PossiblyExtendedCacheStore | NodeCache<JidWithDevice[]>;
     devicesMutex: {
         mutex<T>(code: () => Promise<T> | T): Promise<T>;
     };
     issuePrivacyTokens: (jids: string[], timestamp?: number) => Promise<any>;
     assertSessions: (jids: string[], force?: boolean) => Promise<boolean>;
-    relayMessage: (jid: string, message: proto.IMessage, { messageId: msgId, participant, additionalAttributes, additionalNodes, useUserDevicesCache, useCachedGroupMetadata, statusJidList }: MessageRelayOptions) => Promise<string>;
+    relayMessage: (jid: string, message: proto.IMessage, { messageId: msgId, participant, additionalAttributes, additionalNodes, useUserDevicesCache, useCachedGroupMetadata, statusJidList, noSelfSync, deviceFilter, hideDecryptFail, rotateSenderKey, mediaType: forcedMediaType, messageType: forcedMessageType }: MessageRelayOptions) => Promise<string>;
     sendReceipt: (jid: string, participant: string | undefined, messageIds: string[], type: MessageReceiptType) => Promise<void>;
     sendReceipts: (keys: WAMessageKey[], type: MessageReceiptType) => Promise<void>;
     readMessages: (keys: WAMessageKey[]) => Promise<void>;
@@ -139,6 +164,7 @@ export declare const makeMessagesRecvSocket: (config: SocketConfig) => {
         subscribers: number;
         verification: string | undefined;
         viewer_metadata: unknown;
+        protobuf?: {} | undefined;
     }>;
     newsletterCreate: (name: string, description?: string) => Promise<import("../Types/index.js").NewsletterMetadata>;
     newsletterUpdate: (jid: string, updates: import("../Types/index.js").NewsletterUpdate) => Promise<unknown>;
@@ -241,6 +267,8 @@ export declare const makeMessagesRecvSocket: (config: SocketConfig) => {
     updateProfileStatus: (status: string) => Promise<void>;
     updateProfileName: (name: string) => Promise<void>;
     updateBlockStatus: (jid: string, action: "block" | "unblock") => Promise<void>;
+    blockContact: (jid: string) => Promise<void>;
+    unblockContact: (jid: string) => Promise<void>;
     updateDisableLinkPreviewsPrivacy: (isPreviewsDisabled: boolean) => Promise<void>;
     updateCallPrivacy: (value: import("../Types/index.js").WAPrivacyCallValue) => Promise<void>;
     updateMessagesPrivacy: (value: import("../Types/index.js").WAPrivacyMessagesValue) => Promise<void>;
@@ -323,6 +351,8 @@ export declare const makeMessagesRecvSocket: (config: SocketConfig) => {
         jid: string;
         username: string;
     }[]>;
+    getLIDForUsername: (username: string) => Promise<string | null>;
+    getUsernameForLID: (lid: string) => Promise<string | null>;
     fetchAccountReachoutTimelock: () => Promise<import("../Types/index.js").ReachoutTimelockState>;
     fetchNewChatMessageCap: () => Promise<NewChatMessageCapInfo>;
 };

@@ -9,7 +9,7 @@ import { encryptedStream, extractImageThumb, getStream, toBuffer } from './messa
 import { buildMusicMessage } from './status-stickers.js'
 import { buildSocialPreview } from './link-preview-metadata.js'
 import { buildPaymentReminder, buildSplitPayment, buildSplitPaymentUpdate } from './payment-messages.js'
-import { NATIVE_FLOW_BUTTON_LIMIT, WEB_SUPPORTED_INTERACTIVE_FLOWS, getNativeFlowNameByButtonName } from './native-flow.js'
+import { nativeFlowButtonLimitFor as buttonLimitFor, nativeFlowButtonsViolateConstraints } from './native-flow.js'
 import { promises as fs } from 'fs'
 import { unixTimestampSeconds } from './generics.js'
 
@@ -140,25 +140,7 @@ const prepareProductMessage = async (message, options, prepareWAMessageMedia) =>
     return content;
 };
 
-const buttonLimitFor = buttons => buttons[0]?.name === 'quick_reply'
-    ? NATIVE_FLOW_BUTTON_LIMIT.quickReply
-    : NATIVE_FLOW_BUTTON_LIMIT.other;
-
-export const nativeFlowButtonsViolateConstraints = (buttons = []) => {
-    if (!buttons.length) {
-        return false;
-    }
-    const isQuickReply = button => button?.name === 'quick_reply';
-    const firstIsQuickReply = isQuickReply(buttons[0]);
-    if (buttons.length > buttonLimitFor(buttons)) {
-        return true;
-    }
-    return !buttons.slice(1).every(button => {
-        const mapped = getNativeFlowNameByButtonName(button?.name);
-        const nameAllowed = mapped == null || WEB_SUPPORTED_INTERACTIVE_FLOWS.includes(mapped);
-        return nameAllowed && firstIsQuickReply === isQuickReply(button);
-    });
-};
+export { nativeFlowButtonsViolateConstraints };
 
 const warnOnNativeFlowConstraints = (buttons, logger) => {
     if (!logger?.warn || !nativeFlowButtonsViolateConstraints(buttons)) {

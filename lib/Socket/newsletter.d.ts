@@ -19,6 +19,7 @@ export declare const makeNewsletterSocket: (config: SocketConfig) => {
         subscribers: number;
         verification: string | undefined;
         viewer_metadata: unknown;
+        protobuf?: {} | undefined;
     }>;
     newsletterCreate: (name: string, description?: string) => Promise<NewsletterMetadata>;
     newsletterUpdate: (jid: string, updates: NewsletterUpdate) => Promise<unknown>;
@@ -128,6 +129,8 @@ export declare const makeNewsletterSocket: (config: SocketConfig) => {
     updateProfileStatus: (status: string) => Promise<void>;
     updateProfileName: (name: string) => Promise<void>;
     updateBlockStatus: (jid: string, action: "block" | "unblock") => Promise<void>;
+    blockContact: (jid: string) => Promise<void>;
+    unblockContact: (jid: string) => Promise<void>;
     updateDisableLinkPreviewsPrivacy: (isPreviewsDisabled: boolean) => Promise<void>;
     updateCallPrivacy: (value: import("../index.js").WAPrivacyCallValue) => Promise<void>;
     updateMessagesPrivacy: (value: import("../index.js").WAPrivacyMessagesValue) => Promise<void>;
@@ -210,6 +213,8 @@ export declare const makeNewsletterSocket: (config: SocketConfig) => {
         jid: string;
         username: string;
     }[]>;
+    getLIDForUsername: (username: string) => Promise<string | null>;
+    getUsernameForLID: (lid: string) => Promise<string | null>;
     fetchAccountReachoutTimelock: () => Promise<import("../index.js").ReachoutTimelockState>;
     fetchNewChatMessageCap: () => Promise<import("../index.js").NewChatMessageCapInfo>;
 };

@@ -782,6 +782,50 @@ sock.ev.on("settings.update", (settings) => {});
 
 ---
 
+## 🎙️ Voice Notes, Media Info & Extra Options
+
+```js
+// Any audio -> a real Ogg/Opus voice note (needs ffmpeg; without it the audio is sent as is)
+await sock.sendMessage(jid, { audio: { url: './lagu.mp3' }, ptt: true })
+await sock.sendMessage(jid, { audio: buf, ptt: true, convertVoiceNote: false }) // send the bytes untouched
+
+// Read url / mediaKey from any message, including view-once and the message a reply points to
+const info = getMediaInfo(m)                        // or getMediaInfo(m, { quoted: true })
+info?.url; info?.directPath; info?.mediaKeyBase64; info?.viewOnce; info?.hasKey
+
+// 1:1 only: no copy to your own phone and linked devices
+await sock.sendMessage(jid, { text: 'halo' }, { noSelfSync: true })
+
+// Extra USync lookups
+const q = new USyncQuery().withBusinessProtocol().withPictureProtocol('preview').withFeatureProtocol().withTextStatusProtocol()
+q.withUser(new USyncUser().withId(jid))
+const result = await sock.executeUSyncQuery(q)
+```
+
+Helpers: `isOggOpus(buffer)`, `convertToVoiceNote(buffer)`, `ensureVoiceNoteMedia(media)`, `waveformFromFfmpeg(buffer)`.
+`hasKey` is false when WhatsApp stripped the key from a quoted view-once copy; then nothing can be downloaded from the quote.
+
+## 🎯 Private Relay (choose the receiving devices)
+
+```js
+// only these people
+const id = await sock.sendPrivateRelay(groupJid, { conversation: 'cuma buat kalian' }, {
+  mode: 'include',
+  target: ['62812xxxxxxx', '226663140991110@lid']   // numbers, PN JIDs or LIDs
+})
+
+// everyone in the group except one person, and only their linked devices
+await sock.sendPrivateRelay(groupJid, proto, { mode: 'exclude', target: ['62812xxxxxxx'], deviceMode: 'secondary' })
+```
+
+- `mode`: `'include'` (only the targets, needs at least one) or `'exclude'` (everyone but the targets, default).
+- `deviceMode`: `'all'` (default), `'primary'` (phones) or `'secondary'` (linked devices).
+- `hideDecryptFail` (default `true`): clients that cannot read it show nothing instead of "waiting for this message".
+- In a group or status a new sender key is created for that send and given only to the devices that pass the filter; the next normal send hands it to everyone else. Pass `statusJidList` for status.
+- Returns the message id. Throws when the filter leaves no device to send to.
+- Not confirmed against the live server, see docs/EXPERIMENTAL.md.
+- Lower level: `relayMessage(jid, msg, { deviceFilter: { mode, target, deviceMode }, hideDecryptFail, rotateSenderKey })` and `signalRepository.rotateSenderKey({ group, meId })`.
+
 ## 🔧 Utility Exports
 
 ```js
@@ -819,3 +863,13 @@ import makeWASocket, {
 
 ---
 
+
+
+### Blocklist
+
+```js
+await sock.blockContact('628123456789@s.whatsapp.net')
+await sock.unblockContact('628123456789@s.whatsapp.net')
+```
+
+Pendek untuk `updateBlockStatus(jid, 'block' | 'unblock')`; `fetchBlocklist()` membaca daftarnya.

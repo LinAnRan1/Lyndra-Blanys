@@ -66,6 +66,8 @@ export declare const makeSocket: (config: SocketConfig) => {
         jid: string;
         username: string;
     }[]>;
+    getLIDForUsername: (username: string) => Promise<string | null>;
+    getUsernameForLID: (lid: string) => Promise<string | null>;
     fetchAccountReachoutTimelock: () => Promise<ReachoutTimelockState>;
     fetchNewChatMessageCap: () => Promise<NewChatMessageCapInfo>;
 };

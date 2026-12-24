@@ -24,6 +24,9 @@ export const SPAM_FLOWS = Object.freeze({
     StatusPostReport: 'status_post_report',
     NewsletterInfoReport: 'newsletter_info_report'
 } as const)
+/** the places a report can start from (same values as SPAM_FLOWS) */
+export const ReportType = SPAM_FLOWS
+
 export type SpamFlow = (typeof SPAM_FLOWS)[keyof typeof SPAM_FLOWS]
 
 /** privacy settings in WhatsApp Web */

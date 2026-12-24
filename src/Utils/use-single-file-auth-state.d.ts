@@ -7,5 +7,10 @@ export function useSingleFileAuthState(fileName: any): Promise<{
             set: (data: any) => void;
         };
     };
-    saveCreds: () => void;
+    /** writes the credentials and waits until everything is on disk */
+    saveCreds: () => Promise<void>;
+    /** write pending changes now; rejects if an earlier background write failed */
+    flush: () => Promise<void>;
+    /** flush and release the cache */
+    close: () => Promise<void>;
 }>;

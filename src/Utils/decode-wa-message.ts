@@ -17,6 +17,8 @@ import {
 	//	transferDevice
 } from '../WABinary'
 import { unpadRandomMax16 } from './generics'
+import { emitRawMessage } from './raw-tap.js'
+import { RetryReason } from './message-retry-manager'
 import type { ILogger } from './logger'
 
 const findChildByTag = (node: BinaryNode | undefined, tag: string): BinaryNode | undefined => {
@@ -136,6 +138,26 @@ export const DECRYPTION_RETRY_CONFIG = {
 }
 
 /** NACK reason codes we send to the server (client → server) */
+/** the retry reason code that tells the sender what went wrong with this decryption */
+export const getDecryptionRetryReason = (error: any): RetryReason => {
+	const errorMessage: string = error?.message || error?.toString() || ''
+	if (errorMessage.includes('Bad MAC') || errorMessage.includes('No matching sessions found for message')) {
+		return RetryReason.SignalErrorBadMac
+	}
+
+	if (
+		DECRYPTION_RETRY_CONFIG.sessionRecordErrors.some(pattern => errorMessage.includes(pattern)) ||
+		errorMessage.includes('No sessions') ||
+		errorMessage.includes('No open session') ||
+		errorMessage.includes('No session found to decrypt message') ||
+		errorMessage.includes('No SenderKeyRecord found for decryption')
+	) {
+		return RetryReason.SignalErrorNoSession
+	}
+
+	return RetryReason.UnknownError
+}
+
 export const NACK_REASONS = {
 	SenderReachoutTimelocked: 463,
 	ParsingError: 487,
@@ -301,13 +323,15 @@ export function decodeMessageNode(stanza: BinaryNode, meId: string, meLid: strin
 	}
 
 	const pushname = stanza?.attrs?.notify
+	// an incoming 1:1 stanza carries the sender's username in `username`, an outgoing one carries
+	// the other side's in `peer_recipient_username`; our own username is never used when fromMe
+	const peerRecipientUsername = stanza.attrs.peer_recipient_username || stanza.attrs.recipient_username
+	const senderUsername = fromMe ? undefined : stanza.attrs.username
 
 	const key: WAMessageKey = {
 		remoteJid: chatId,
 		remoteJidAlt: !isJidGroup(chatId) ? addressingContext.senderAlt : undefined,
-		remoteJidUsername: !isJidGroup(chatId)
-			? stanza.attrs.peer_recipient_username || stanza.attrs.recipient_username
-			: undefined,
+		remoteJidUsername: !isJidGroup(chatId) ? senderUsername || peerRecipientUsername : undefined,
 		fromMe,
 		id: msgId,
 		participant,
@@ -363,7 +387,8 @@ export const decryptMessageNode = (
 		fullMessage,
 		category: stanza.attrs.category,
 		author,
-		async decrypt() {
+		async decrypt(): Promise<RetryReason | undefined> {
+			let decryptionErrorCode: RetryReason | undefined
 			let decryptables = 0
 			if (Array.isArray(stanza.content)) {
 				for (const { tag, attrs, content } of stanza.content) {
@@ -430,6 +455,7 @@ export const decryptMessageNode = (
 							e2eType !== 'plaintext' ? unpadRandomMax16(msgBuffer) : msgBuffer
 						)
 						msg = msg.deviceSentMessage?.message || msg
+						emitRawMessage(fullMessage.key, msg)
 						if (msg.senderKeyDistributionMessage) {
 							//eslint-disable-next-line max-depth
 							try {
@@ -448,19 +474,30 @@ export const decryptMessageNode = (
 							fullMessage.message = msg
 						}
 					} catch (err: any) {
+						decryptionErrorCode = getDecryptionRetryReason(err)
 						const errorContext = {
 							key: fullMessage.key,
 							err,
 							messageType: tag === 'plaintext' ? 'plaintext' : attrs.type,
 							sender,
 							author,
+							decryptionErrorCode,
 							isSessionRecordError: isSessionRecordError(err)
 						}
 
-						logger.error(errorContext, 'failed to decrypt message')
+						if (
+							decryptionErrorCode === RetryReason.SignalErrorBadMac ||
+							decryptionErrorCode === RetryReason.SignalErrorNoSession
+						) {
+							logger.debug(errorContext, 'session decryption failed')
+						} else {
+							logger.error(errorContext, 'failed to decrypt message')
+						}
 
 						fullMessage.messageStubType = proto.WebMessageInfo.StubType.CIPHERTEXT
-						fullMessage.messageStubParameters = [err.message.toString()]
+						fullMessage.messageStubParameters = [
+							(err?.message || err?.toString() || 'Unknown decryption error').toString()
+						]
 					}
 				}
 			}
@@ -470,6 +507,8 @@ export const decryptMessageNode = (
 				fullMessage.messageStubType = proto.WebMessageInfo.StubType.CIPHERTEXT
 				fullMessage.messageStubParameters = [NO_MESSAGE_FOUND_ERROR_TEXT]
 			}
+
+			return decryptionErrorCode
 		}
 	}
 }

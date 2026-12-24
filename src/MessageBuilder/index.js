@@ -29,6 +29,7 @@
 
 const VERSION = '4.7';
 
+import { getNativeFlowName } from '../Utils/native-flow.js';
 import { generateWAMessageFromContent, prepareWAMessageMedia } from '../Utils/messages.js';
 import { generateMessageIDV2 } from '../Utils/generics.js';
 import * as crypto from 'node:crypto';
@@ -943,6 +944,8 @@ class Button extends BaseBuilder {
 	async send(jid, { messageId, additionalNodes = [], ...options } = {}) {
 		const msg = await this.build(jid, { messageId, ...options });
 
+		const flowName = getNativeFlowName(msg.message) ?? 'mixed';
+
 		await this.#client.relayMessage(msg.key.remoteJid, msg.message, {
 			messageId: msg.key.id,
 			additionalNodes: [
@@ -953,7 +956,7 @@ class Button extends BaseBuilder {
 						{
 							tag: 'interactive',
 							attrs: { type: 'native_flow', v: '1' },
-							content: [{ tag: 'native_flow', attrs: { v: '9', name: 'mixed' } }],
+							content: [{ tag: 'native_flow', attrs: { v: '9', name: flowName } }],
 						},
 					],
 				},

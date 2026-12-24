@@ -10,6 +10,9 @@ import {
 	makeNewsletterStatusSender,
 	makeNewsletterStatusUpdatesFetcher
 } from '../Utils/newsletter-status.js'
+import { bindViewOnce, type ViewOnceSocketMethods } from '../Utils/view-once-socket.js'
+import { bindStatus, type StatusSocketMethods } from '../Utils/status-seen.js'
+import { bindGroupStatus, type GroupStatusSocketMethods } from '../Utils/group-status-socket.js'
 import { bindVoiceRecognition } from '../Utils/voice-recognition.js'
 import { makeCommunitiesSocket } from './communities'
 
@@ -22,6 +25,9 @@ const makeWASocket = (config: UserFacingSocketConfig) => {
 
 	const sock = makeCommunitiesSocket(newConfig)
 	bindVoiceRecognition(sock as any, newConfig as any)
+	bindViewOnce(sock as any, newConfig as any)
+	bindStatus(sock as any, newConfig as any)
+	bindGroupStatus(sock as any)
 
 	// modern content shorthands (html apps, status extras, ...) are resolved before sending
 	const sendMessage = sock.sendMessage.bind(sock)
@@ -46,7 +52,8 @@ const makeWASocket = (config: UserFacingSocketConfig) => {
 		? createAntiBugGuard(extended, { logger: extended.logger, ...(newConfig.AnchorGuardConfig ?? {}) })
 		: undefined
 
-	return Object.assign(extended, { anchorGuard, bugLogs })
+	// the view-once members exist only when `viewOnceCache` is on
+	return Object.assign(extended, { anchorGuard, bugLogs }) as typeof extended & Partial<ViewOnceSocketMethods> & StatusSocketMethods & GroupStatusSocketMethods & { anchorGuard: typeof anchorGuard; bugLogs: typeof bugLogs }
 }
 
 export default makeWASocket

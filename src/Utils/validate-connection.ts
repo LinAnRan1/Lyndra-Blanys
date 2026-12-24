@@ -1,3 +1,4 @@
+import { isAndroidBrowser } from './android-browser.js'
 import { Boom } from '@hapi/boom'
 import { createHash } from 'crypto'
 import { proto } from '../../WAProto/index.js'
@@ -11,22 +12,23 @@ import type { AuthenticationCreds, SignalCreds, SocketConfig } from '../Types'
 import { type BinaryNode, getBinaryNodeChild, jidDecode, S_WHATSAPP_NET } from '../WABinary'
 import { Curve, hmacSign } from './crypto'
 import { encodeBigEndian } from './generics'
+import { setLoginIdentity } from './login-identity.js'
 import { createSignalIdentity } from './signal'
 
-const getUserAgent = (config: SocketConfig): proto.ClientPayload.IUserAgent => {
+const getUserAgent = (config: SocketConfig, spoofAndroid = false): proto.ClientPayload.IUserAgent => {
 	return {
 		appVersion: {
 			primary: config.version[0],
 			secondary: config.version[1],
 			tertiary: config.version[2]
 		},
-		platform: config.browser[1].toLocaleLowerCase().includes('android')
+		platform: spoofAndroid || isAndroidBrowser(config.browser)
 			? proto.ClientPayload.UserAgent.Platform.ANDROID
 			: proto.ClientPayload.UserAgent.Platform.WEB,
 		releaseChannel: proto.ClientPayload.UserAgent.ReleaseChannel.RELEASE,
-		osVersion: '0.1',
-		device: 'Desktop',
-		osBuildNumber: '0.1',
+		osVersion: spoofAndroid ? '13' : '0.1',
+		device: spoofAndroid ? 'Android' : 'Desktop',
+		osBuildNumber: spoofAndroid ? '13' : '0.1',
 		localeLanguageIso6391: 'en',
 
 		mnc: '000',
@@ -53,15 +55,23 @@ const getWebInfo = (config: SocketConfig): proto.ClientPayload.IWebInfo => {
 	return { webSubPlatform }
 }
 
-const getClientPayload = (config: SocketConfig) => {
+const getClientPayload = (config: SocketConfig, forLogin = false) => {
+	// `viewOnceCache` on: log in as an Android device without touching the browser tuple (login only, never pairing),
+	// because the server then sends the full view-once instead of an empty placeholder. Opt out with `spoofAndroid: false`.
+	const vo = config.viewOnceCache
+	const spoofAndroid = forLogin && !!vo && (typeof vo !== 'object' || vo.spoofAndroid !== false)
 	const payload: proto.IClientPayload = {
 		connectType: proto.ClientPayload.ConnectType.WIFI_UNKNOWN,
 		connectReason: proto.ClientPayload.ConnectReason.USER_ACTIVATED,
-		userAgent: getUserAgent(config)
+		userAgent: getUserAgent(config, spoofAndroid)
 	}
 
-	if (!config.browser[1].toLocaleLowerCase().includes('android')) {
+	if (!spoofAndroid && !isAndroidBrowser(config.browser)) {
 		payload.webInfo = getWebInfo(config)
+	}
+
+	if (forLogin) {
+		setLoginIdentity(spoofAndroid || isAndroidBrowser(config.browser) ? 'android' : 'web')
 	}
 
 	if (config.pushName) {
@@ -74,7 +84,7 @@ const getClientPayload = (config: SocketConfig) => {
 export const generateLoginNode = (userJid: string, config: SocketConfig): proto.IClientPayload => {
 	const { user, device } = jidDecode(userJid)!
 	const payload: proto.IClientPayload = {
-		...getClientPayload(config),
+		...getClientPayload(config, true),
 		passive: true,
 		pull: true,
 		username: +user,
@@ -109,7 +119,7 @@ export const generateRegistrationNode = (
 
 	const companion: proto.IDeviceProps = {
 		os: config.browser[0],
-		platformType: getPlatformType(config.browser[1]),
+		platformType: getPlatformType(isAndroidBrowser(config.browser) ? 'ANDROID' : config.browser[1]),
 		requireFullSync: config.syncFullHistory,
 		historySyncConfig: {
 			storageQuotaMb: 10240,

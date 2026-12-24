@@ -13,7 +13,12 @@ export type LidMappingUpdateResult = {
 	data: BaileysEventMap['lid-mapping.update']
 }
 
-export type SyncActionResult = ContactsUpsertResult | LidMappingUpdateResult
+export type UsernameMappingUpdateResult = {
+	event: 'username-mapping.update'
+	data: BaileysEventMap['username-mapping.update']
+}
+
+export type SyncActionResult = ContactsUpsertResult | LidMappingUpdateResult | UsernameMappingUpdateResult
 
 /**
  * Process contactAction and return events to emit.
@@ -61,6 +66,15 @@ export const processContactAction = (
 		})
 	}
 
+	// the contact carries a username: learn it for the LID (the index is the LID, or the action names one)
+	const usernameLid = isLidUser(id) ? id : lidJid && isLidUser(lidJid) ? lidJid : undefined
+	if (usernameLid && action.username) {
+		results.push({
+			event: 'username-mapping.update',
+			data: { lid: usernameLid, username: action.username }
+		})
+	}
+
 	return results
 }
 
@@ -68,6 +82,8 @@ export const emitSyncActionResults = (ev: BaileysEventEmitter, results: SyncActi
 	for (const result of results) {
 		if (result.event === 'contacts.upsert') {
 			ev.emit('contacts.upsert', result.data)
+		} else if (result.event === 'username-mapping.update') {
+			ev.emit('username-mapping.update', result.data)
 		} else {
 			ev.emit('lid-mapping.update', result.data)
 		}

@@ -1,7 +1,7 @@
 // @ts-ignore
 import * as libsignal from 'libsignal'
 // @ts-ignore
-import { PreKeyWhisperMessage } from 'libsignal/src/protobufs'
+import { PreKeyWhisperMessage } from 'libsignal/src/protobufs.js'
 import { LRUCache } from 'lru-cache'
 import type { LIDMapping, SignalAuthState, SignalKeyStoreWithTransaction } from '../Types'
 import type { SignalRepositoryWithLIDStore } from '../Types/Signal'
@@ -21,6 +21,7 @@ import { SenderKeyName } from './Group/sender-key-name'
 import { SenderKeyRecord } from './Group/sender-key-record'
 import { GroupCipher, GroupSessionBuilder, SenderKeyDistributionMessage } from './Group'
 import { LIDMappingStore } from './lid-mapping'
+import { UsernameMappingStore } from './username-mapping.js'
 
 /** Extract identity key from PreKeyWhisperMessage for identity change detection */
 function extractIdentityFromPkmsg(ciphertext: Uint8Array): Uint8Array | undefined {
@@ -53,10 +54,12 @@ export function makeLibSignalRepository(
 	pnToLIDFunc?: (jids: string[]) => Promise<LIDMapping[] | undefined>
 ): SignalRepositoryWithLIDStore {
 	const lidMapping = new LIDMappingStore(auth.keys as SignalKeyStoreWithTransaction, logger, pnToLIDFunc)
+	const usernameMapping = new UsernameMappingStore(auth.keys, logger)
 	const storage = signalStorage(auth, lidMapping)
 
 	const parsedKeys = auth.keys as SignalKeyStoreWithTransaction
 	const migratedSessionCache = new LRUCache<string, true>({
+		max: 20000,
 		ttl: 3 * 24 * 60 * 60 * 1000, // 7 days
 		ttlAutopurge: true,
 		updateAgeOnGet: true
@@ -184,6 +187,13 @@ export function makeLibSignalRepository(
 			return !!key
 		},
 
+		async rotateSenderKey({ group, meId }) {
+			const senderName = jidToSignalSenderKeyName(group, meId).toString()
+			await parsedKeys.transaction(async () => {
+				await auth.keys.set({ 'sender-key': { [senderName]: null }, 'sender-key-memory': { [group]: null } })
+			}, group)
+		},
+
 		async getSessionInfo(jid) {
 			const addr = jidToSignalProtocolAddress(jid).toString()
 			const session = (await storage.loadSession(addr)) as {
@@ -218,6 +228,7 @@ export function makeLibSignalRepository(
 
 		// Optimized direct access to LID mapping store
 		lidMapping,
+		usernameMapping,
 
 		async validateSession(jid: string) {
 			try {
@@ -257,6 +268,7 @@ export function makeLibSignalRepository(
 		close() {
 			migratedSessionCache.clear()
 			lidMapping.close()
+			usernameMapping.close()
 		},
 
 		async migrateSession(

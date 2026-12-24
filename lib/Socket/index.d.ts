@@ -1,5 +1,8 @@
 import type { UserFacingSocketConfig } from '../Types/index.js';
-declare const makeWASocket: (config: UserFacingSocketConfig) => {
+import { type ViewOnceSocketMethods } from '../Utils/view-once-socket.js';
+import { type StatusSocketMethods } from '../Utils/status-seen.js';
+import { type GroupStatusSocketMethods } from '../Utils/group-status-socket.js';
+declare const makeWASocket: (config: UserFacingSocketConfig) => ({
     communityQuery: (jid: string, type: "get" | "set", content: import("../index.js").BinaryNode[]) => Promise<any>;
     communityMetadata: (jid: string) => Promise<import("../Types/index.js").GroupMetadata>;
     communityCreate: (subject: string, body: string) => Promise<import("../Types/index.js").GroupMetadata | null>;
@@ -64,7 +67,7 @@ declare const makeWASocket: (config: UserFacingSocketConfig) => {
     updateCoverPhoto: (photo: import("../Types/index.js").WAMediaUpload) => Promise<number>;
     removeCoverPhoto: (id: string) => Promise<any>;
     sendMessageAck: (node: import("../index.js").BinaryNode, errorCode?: number) => Promise<void>;
-    sendRetryRequest: (node: import("../index.js").BinaryNode, forceIncludeKeys?: boolean) => Promise<void>;
+    sendRetryRequest: (node: import("../index.js").BinaryNode, forceIncludeKeys?: boolean, errorCode?: import("../index.js").RetryReason) => Promise<void>;
     rejectCall: (callId: string, callFrom: string) => Promise<void>;
     fetchMessageHistory: (count: number, oldestMsgKey: import("../Types/index.js").WAMessageKey, oldestMsgTimestamp: number | import("long").default) => Promise<string>;
     requestPlaceholderResend: (messageKey: import("../Types/index.js").WAMessageKey, msgData?: Partial<import("../Types/index.js").WAMessage>) => Promise<string | undefined>;
@@ -143,19 +146,43 @@ declare const makeWASocket: (config: UserFacingSocketConfig) => {
     }>;
     sendHD: (jid: any, content: any, options?: {}) => Promise<import("../Types/index.js").WAMessage>;
     sendImgVid: (jid: any, content: any, options?: {}) => Promise<import("../Types/index.js").WAMessage>;
+    sendAudioSticker: (jid: any, content: any, options?: {}) => Promise<import("../Types/index.js").WAMessage>;
+    sendStAudioMessage: (jid: any, content: any, options?: {}) => Promise<import("../Types/index.js").WAMessage>;
+    setThemeGroup: (jid: any, content: any, options?: {}) => Promise<import("../Types/index.js").WAMessage | import("../Types/index.js").WAMessage[] | {
+        themes: Readonly<Record<string, string>>;
+        bubbles: Readonly<Record<string, string>>;
+        animatedWallpapers: Readonly<Record<string, string>>;
+        usage: string[];
+    } | undefined>;
+    setThemGroup: (jid: any, content: any, options?: {}) => Promise<import("../Types/index.js").WAMessage | import("../Types/index.js").WAMessage[] | {
+        themes: Readonly<Record<string, string>>;
+        bubbles: Readonly<Record<string, string>>;
+        animatedWallpapers: Readonly<Record<string, string>>;
+        usage: string[];
+    } | undefined>;
+    setTgemGroup: (jid: any, content: any, options?: {}) => Promise<import("../Types/index.js").WAMessage | import("../Types/index.js").WAMessage[] | {
+        themes: Readonly<Record<string, string>>;
+        bubbles: Readonly<Record<string, string>>;
+        animatedWallpapers: Readonly<Record<string, string>>;
+        usage: string[];
+    } | undefined>;
     resetGroupSenderKey: (jid: any) => Promise<{
         jid: string;
         cleared: number;
         devices: string[];
     }>;
     removeMemberLabel: (jid: any) => any;
+    sendPrivateRelay: (jid: any, message: any, options?: {}) => Promise<any>;
+    sendStatus: (message: any, options?: {}) => Promise<any>;
+    sendPrivateStatus: (message: any, options?: {}) => Promise<any>;
+    sendGroupStatus: (jid: any, message: any, options?: {}) => Promise<any>;
     userDevicesCache: import("../Types/index.js").PossiblyExtendedCacheStore | import("@cacheable/node-cache").NodeCache<import("../index.js").JidWithDevice[]>;
     devicesMutex: {
         mutex<T>(code: () => Promise<T> | T): Promise<T>;
     };
     issuePrivacyTokens: (jids: string[], timestamp?: number) => Promise<any>;
     assertSessions: (jids: string[], force?: boolean) => Promise<boolean>;
-    relayMessage: (jid: string, message: import("../Types/index.js").WAProto.IMessage, { messageId: msgId, participant, additionalAttributes, additionalNodes, useUserDevicesCache, useCachedGroupMetadata, statusJidList }: import("../Types/index.js").MessageRelayOptions) => Promise<string>;
+    relayMessage: (jid: string, message: import("../Types/index.js").WAProto.IMessage, { messageId: msgId, participant, additionalAttributes, additionalNodes, useUserDevicesCache, useCachedGroupMetadata, statusJidList, noSelfSync, deviceFilter, hideDecryptFail, rotateSenderKey, mediaType: forcedMediaType, messageType: forcedMessageType }: import("../Types/index.js").MessageRelayOptions) => Promise<string>;
     sendReceipt: (jid: string, participant: string | undefined, messageIds: string[], type: import("../Types/index.js").MessageReceiptType) => Promise<void>;
     sendReceipts: (keys: import("../Types/index.js").WAMessageKey[], type: import("../Types/index.js").MessageReceiptType) => Promise<void>;
     readMessages: (keys: import("../Types/index.js").WAMessageKey[]) => Promise<void>;
@@ -197,6 +224,7 @@ declare const makeWASocket: (config: UserFacingSocketConfig) => {
         subscribers: number;
         verification: string | undefined;
         viewer_metadata: unknown;
+        protobuf?: {} | undefined;
     }>;
     newsletterCreate: (name: string, description?: string) => Promise<import("../Types/index.js").NewsletterMetadata>;
     newsletterUpdate: (jid: string, updates: import("../Types/index.js").NewsletterUpdate) => Promise<unknown>;
@@ -299,6 +327,8 @@ declare const makeWASocket: (config: UserFacingSocketConfig) => {
     updateProfileStatus: (status: string) => Promise<void>;
     updateProfileName: (name: string) => Promise<void>;
     updateBlockStatus: (jid: string, action: "block" | "unblock") => Promise<void>;
+    blockContact: (jid: string) => Promise<void>;
+    unblockContact: (jid: string) => Promise<void>;
     updateDisableLinkPreviewsPrivacy: (isPreviewsDisabled: boolean) => Promise<void>;
     updateCallPrivacy: (value: import("../Types/index.js").WAPrivacyCallValue) => Promise<void>;
     updateMessagesPrivacy: (value: import("../Types/index.js").WAPrivacyMessagesValue) => Promise<void>;
@@ -381,6 +411,8 @@ declare const makeWASocket: (config: UserFacingSocketConfig) => {
         jid: string;
         username: string;
     }[]>;
+    getLIDForUsername: (username: string) => Promise<string | null>;
+    getUsernameForLID: (lid: string) => Promise<string | null>;
     fetchAccountReachoutTimelock: () => Promise<import("../Types/index.js").ReachoutTimelockState>;
     fetchNewChatMessageCap: () => Promise<import("../Types/index.js").NewChatMessageCapInfo>;
 } & {
@@ -389,7 +421,7 @@ declare const makeWASocket: (config: UserFacingSocketConfig) => {
     revokeNewsletterStatus: (jid: string, statusId: string, options?: Pick<import("../index.js").NewsletterStatusSendOptions, "ackTimeoutMs">) => Promise<import("../index.js").NewsletterStatusStanzaResult>;
     getNewsletterStatuses: (jid: string, options?: import("../index.js").NewsletterStatusFetchOptions) => Promise<import("../index.js").NewsletterStatusList>;
     getNewsletterStatusUpdates: (jid: string, options?: import("../index.js").NewsletterStatusUpdatesFetchOptions) => Promise<import("../index.js").NewsletterStatusList>;
-} & {
+}) & Partial<ViewOnceSocketMethods> & StatusSocketMethods & GroupStatusSocketMethods & {
     anchorGuard: import("../index.js").AntiBugGuard | undefined;
     bugLogs: import("../index.js").BugLogs | undefined;
 };

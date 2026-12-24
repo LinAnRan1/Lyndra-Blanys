@@ -2,7 +2,7 @@ import { Boom } from '@hapi/boom'
 import { createHash, randomBytes } from 'crypto'
 import type Long from 'long'
 import { proto } from '../../WAProto/index.js'
-const baileysVersion = [2, 3000, 1043857760]
+const baileysVersion = [2, 3000, 1056564086]
 import type {
 	BaileysEventEmitter,
 	BaileysEventMap,
@@ -249,10 +249,8 @@ export const fetchLatestBaileysVersion = async (options: RequestInit = {}) => {
 		}
 
 		const text = await response.text()
-		// Extract version from line 7 (const version = [...])
-		const lines = text.split('\n')
-		const versionLine = lines[6] // Line 7 (0-indexed)
-		const versionMatch = versionLine!.match(/const version = \[(\d+),\s*(\d+),\s*(\d+)\]/)
+		// the line number of `const version = [...]` changes between releases, so search the whole file
+		const versionMatch = text.match(/^\s*(?:export\s+)?const version = \[(\d+),\s*(\d+),\s*(\d+)\]/m)
 
 		if (versionMatch) {
 			const version = [parseInt(versionMatch[1]!), parseInt(versionMatch[2]!), parseInt(versionMatch[3]!)] as WAVersion

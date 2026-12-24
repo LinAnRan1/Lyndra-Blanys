@@ -572,7 +572,7 @@ export class SignalingBridge {
 
             await this._sock.sendNode({
                 tag: "call",
-                attrs: { to: routeTo, id: stanzaId },
+                attrs: { to: routeTo === "call" ? "@call" : routeTo, id: stanzaId },
                 content: [voipNode]
             });
 

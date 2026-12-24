@@ -561,13 +561,13 @@ test('status-add-yours', async () => {
     }
 
     /**
-     * The bundle carries a fifth notification type that WAProto's generated enum
-     * does not, so the name would have resolved to UNKNOWN and gone out wrong.
+     * The fifth notification type used to be missing from WAProto's generated enum (the name
+     * resolved to UNKNOWN); the current schema has it, and the named constant must still agree.
      */
     {
         assert.equal(STATUS_NOTIFICATION_TYPES.STATUS_GROUP_STATUS_REPLY, 4);
         assert.equal(StatusNotificationType.STATUS_GROUP_STATUS_REPLY, 4);
-        assert.equal(proto.Message.StatusNotificationMessage.StatusNotificationType.STATUS_GROUP_STATUS_REPLY, undefined);
+        assert.equal(proto.Message.StatusNotificationMessage.StatusNotificationType.STATUS_GROUP_STATUS_REPLY, 4);
 
         const { message } = await build('628111@s.whatsapp.net', {
             statusNotification: { responseMessageKey: key, originalMessageKey: key, type: 'STATUS_GROUP_STATUS_REPLY' }

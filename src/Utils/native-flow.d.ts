@@ -9,3 +9,6 @@ export declare function checkNativeFlowButtons(buttons: ({ name?: string } | str
     problems: string[]
     unsupported: string[]
 }
+export declare function nativeFlowButtonLimitFor(buttons: { name?: string | null }[]): number
+export declare function nativeFlowButtonsViolateConstraints(buttons?: { name?: string | null }[]): boolean
+export declare function getNativeFlowName(content: any): string | undefined

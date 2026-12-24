@@ -75,6 +75,7 @@ export type SignalDataTypeMap = {
     'app-state-sync-key': proto.Message.IAppStateSyncKeyData;
     'app-state-sync-version': LTHashState;
     'lid-mapping': string;
+    'username-mapping': string;
     'device-list': string[];
     tctoken: {
         token: Buffer;

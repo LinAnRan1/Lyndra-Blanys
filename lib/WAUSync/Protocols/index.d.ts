@@ -3,4 +3,9 @@ export * from './USyncContactProtocol.js';
 export * from './USyncStatusProtocol.js';
 export * from './USyncDisappearingModeProtocol.js';
 export * from './USyncUsernameProtocol.js';
+export * from './USyncBusinessProtocol.js';
+export * from './USyncPictureProtocol.js';
+export * from './USyncFeatureProtocol.js';
+export * from './USyncTextStatusProtocol.js';
+export * from './USyncSidelistProtocol.js';
 //# sourceMappingURL=index.d.ts.map

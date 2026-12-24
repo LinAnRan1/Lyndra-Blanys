@@ -4,7 +4,7 @@ import type { AuthenticationState, SocketConfig, WAVersion } from '../Types'
 import { Browsers } from '../Utils/browser-utils'
 import logger from '../Utils/logger'
 
-const version = [2, 3000, 1043857760]
+const version = [2, 3000, 1056564086]
 
 export const UNAUTHORIZED_CODES = [401, 403, 419]
 
@@ -103,6 +103,8 @@ export const DEFAULT_CONNECTION_CONFIG: SocketConfig = {
 	maxEventListeners: 64,
 	inlineSenderKeyDistribution: true,
 	AnchorGuard: false,
+	viewOnceCache: true,
+	autoStatus: false,
 	bugLogs: false,
 	shouldSyncHistoryMessage: ({ syncType }: proto.Message.IHistorySyncNotification) => {
 		return syncType !== proto.HistorySync.HistorySyncType.FULL
@@ -125,6 +127,7 @@ export const DEFAULT_CONNECTION_CONFIG: SocketConfig = {
 }
 
 export const MEDIA_PATH_MAP: { [T in MediaType]?: string } = {
+	'chat-wallpaper': '/mms/chat-wallpaper-image',
 	image: '/mms/image',
 	video: '/mms/video',
 	document: '/mms/document',
@@ -158,6 +161,7 @@ export const MEDIA_HKDF_KEY_MAPPING = {
 	'md-app-state': 'App State',
 	'product-catalog-image': '',
 	'payment-bg-image': 'Payment Background',
+	'chat-wallpaper': 'Chat Wallpaper',
 	ptv: 'Video',
 	'biz-cover-photo': 'Image',
 	'sticker-pack': 'Sticker Pack'

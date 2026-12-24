@@ -59,17 +59,23 @@ describe('requestPairingCode', () => {
 		await expect(sock.requestPairingCode('6281234567890')).rejects.toThrow(/already registered/)
 	})
 
-	it('waits for the socket, normalizes the phone and returns the custom code uppercased', async () => {
+	it('waits for the Noise handshake instead of sending on a bare websocket', async () => {
 		const { sock, creds } = make()
-		const code = await sock.requestPairingCode('+62 812-3456-7890', 'denia696')
-		expect(code).toBe('DENIA696')
-		expect(creds.pairingCode).toBe('DENIA696')
-		expect(creds.me?.id).toBe('6281234567890@s.whatsapp.net')
+		const request = sock.requestPairingCode('+62 812-3456-7890', 'denia696')
+		const outcome = await Promise.race([request.then(() => 'sent', () => 'failed'), new Promise(r => setTimeout(() => r('waiting'), 400))])
+		expect(outcome).toBe('waiting')
+		// nothing is written to the creds before the request can actually go out
+		expect(creds.pairingCode).toBeUndefined()
+		expect(creds.me).toBeUndefined()
+		request.catch(() => {})
 	})
 
-	it('generates a random 8-char code when no custom code is given', async () => {
-		const { sock } = make()
-		const code = await sock.requestPairingCode('6281234567890')
-		expect(code).toMatch(/^[0-9A-Z]{8}$/)
+	it('rejects with Connection Closed when the socket ends before the handshake', async () => {
+		const { sock, creds } = make()
+		const request = sock.requestPairingCode('6281234567890')
+		await new Promise(r => setTimeout(r, 100))
+		sock.end(undefined)
+		await expect(request).rejects.toThrow(/Connection Closed/)
+		expect(creds.pairingCode).toBeUndefined()
 	})
 })

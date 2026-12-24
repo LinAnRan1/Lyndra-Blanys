@@ -103,10 +103,18 @@ type WithDimensions = {
     width?: number;
     height?: number;
 };
+/** one option of a photo poll: a name and, optionally, the picture shown next to it */
+export type PollOptionValue = {
+    name: string;
+    image?: WAMediaUpload;
+    /** set by the library once the image is uploaded, do not fill it by hand */
+    optionHash?: string;
+};
 export type PollMessageOptions = {
     name: string;
     selectableCount?: number;
-    values: string[];
+    /** plain text options, or `{ name, image }` objects for a photo poll (text and picture options can be mixed) */
+    values: (string | PollOptionValue)[];
     /** 32 byte message secret to encrypt poll selections */
     messageSecret?: Uint8Array;
     toAnnouncementGroup?: boolean;
@@ -150,6 +158,8 @@ export type AnyMediaMessageContent = (({
     audio: WAMediaUpload;
     /** if set to true, will send as a `voice note` */
     ptt?: boolean;
+    /** with ptt: true, non-opus audio is converted to an Ogg/Opus voice note (needs ffmpeg); false sends the bytes as they are */
+    convertVoiceNote?: boolean;
     /** optionally tell the duration of the audio */
     seconds?: number;
 } | ({
@@ -268,6 +278,19 @@ export type AnyMessageContent = AnyRegularMessageContent | {
     disappearingMessagesInChat: boolean | number;
 } | {
     limitSharing: boolean;
+} | {
+    /** a sticker that plays a sound: `sticker` is the image, `audio` the sound */
+    audioSticker: {
+        sticker?: WAMediaUpload;
+        image?: WAMediaUpload;
+        video?: WAMediaUpload;
+        audio?: WAMediaUpload;
+        audioUrl?: string;
+        seconds?: number;
+        mimetype?: string;
+        stickerOptions?: Record<string, unknown>;
+        audioOptions?: Record<string, unknown>;
+    };
 };
 export type GroupMetadataParticipants = Pick<GroupMetadata, 'participants'>;
 type MinimalRelayOptions = {
@@ -276,7 +299,22 @@ type MinimalRelayOptions = {
     /** should we use group metadata cache, or fetch afresh from the server; default assumed to be "true" */
     useCachedGroupMetadata?: boolean;
 };
+/** pick which devices receive a relayed message (see sock.sendPrivateRelay) */
+export type DeviceFilter = {
+    /** `include`: only the targets receive it; `exclude`: everyone except the targets */
+    mode?: 'include' | 'exclude';
+    /** user JIDs (PN or LID). A JID with a device suffix matches that device only */
+    target?: string[];
+    /** `primary`: only phones (device 0); `secondary`: only linked devices; default all */
+    deviceMode?: 'all' | 'primary' | 'secondary';
+};
 export type MessageRelayOptions = MinimalRelayOptions & {
+    /** limit the recipient devices; groups and status need `rotateSenderKey` so the others cannot read it */
+    deviceFilter?: DeviceFilter;
+    /** ask clients that cannot decrypt this message to show nothing instead of "waiting for this message" */
+    hideDecryptFail?: boolean;
+    /** groups and status: throw the sender key away first so only the devices that receive the new one can decrypt */
+    rotateSenderKey?: boolean;
     /** only send to a specific participant; used when a message decryption fails for a single user */
     participant?: {
         jid: string;
@@ -287,10 +325,19 @@ export type MessageRelayOptions = MinimalRelayOptions & {
         [_: string]: string;
     };
     additionalNodes?: BinaryNode[];
+    /** force the `mediatype` attribute of the encrypted payload (chat theme messages use `chat_theme`) */
+    mediaType?: string;
+    /** force the `type` attribute of the message stanza */
+    messageType?: string;
     /** should we use the devices cache, or fetch afresh from the server; default assumed to be "true" */
     useUserDevicesCache?: boolean;
     /** jid list of participants for status@broadcast */
     statusJidList?: string[];
+    /**
+     * 1:1 chats only: do not copy the message to your own other devices.
+     * The recipient still gets it; your phone and linked devices will not show the sent copy.
+     */
+    noSelfSync?: boolean;
 };
 export type MiscMessageGenerationOptions = MinimalRelayOptions & {
     /** optional, if you want to manually set the timestamp of the message */
@@ -303,6 +350,8 @@ export type MiscMessageGenerationOptions = MinimalRelayOptions & {
     mediaUploadTimeoutMs?: number;
     /** jid list of participants for status@broadcast */
     statusJidList?: string[];
+    /** 1:1 chats only: skip the copy to your own other devices, see MessageRelayOptions.noSelfSync */
+    noSelfSync?: boolean;
     /** backgroundcolor for status */
     backgroundColor?: string;
     /** font type for status */

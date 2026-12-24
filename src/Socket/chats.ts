@@ -27,6 +27,7 @@ import type {
 } from '../Types'
 import { ALL_WA_PATCH_NAMES } from '../Types'
 import type { QuickReplyAction } from '../Types/Bussines.js'
+import type { Contact } from '../Types/Contact'
 import type { LabelActionBody } from '../Types/Label'
 import { SyncState } from '../Types/State'
 import {
@@ -1233,12 +1234,36 @@ export const makeChatsSocket = (config: SocketConfig) => {
 	const upsertMessage = ev.createBufferedFunction(async (msg: WAMessage, type: MessageUpsertType) => {
 		ev.emit('messages.upsert', { messages: [msg], type })
 
-		if (!!msg.pushName) {
+		// a username seen on a message: the sender in a group, or the other side of a 1:1 chat
+		const learnedUsername = msg.key.participantUsername || (!msg.key.fromMe ? msg.key.remoteJidUsername : undefined)
+		if (!!msg.pushName || !!learnedUsername) {
 			let jid = msg.key.fromMe ? authState.creds.me!.id : msg.key.participant || msg.key.remoteJid
 			jid = jidNormalizedUser(jid!)
 
+			const usernameMappings = [
+				{ username: msg.key.participantUsername, jids: [msg.key.participant, msg.key.participantAlt] },
+				{ username: msg.key.remoteJidUsername, jids: [msg.key.remoteJid, msg.key.remoteJidAlt] }
+			]
+			for (const { username, jids } of usernameMappings) {
+				const lid = username ? jids.find(candidate => isLidUser(candidate ?? undefined)) : undefined
+				if (lid && username) {
+					ev.emit('username-mapping.update', { lid, username })
+				}
+			}
+
 			if (!msg.key.fromMe) {
-				ev.emit('contacts.update', [{ id: jid, notify: msg.pushName, verifiedName: msg.verifiedBizName! }])
+				// only the fields we actually learned, so a username-only update cannot blank an existing notify name
+				const contactUpdate: Partial<Contact> = { id: jid }
+				if (msg.pushName) {
+					contactUpdate.notify = msg.pushName
+					contactUpdate.verifiedName = msg.verifiedBizName!
+				}
+
+				if (learnedUsername) {
+					contactUpdate.username = learnedUsername
+				}
+
+				ev.emit('contacts.update', [contactUpdate])
 			}
 
 			// update our pushname too
@@ -1495,6 +1520,18 @@ export const makeChatsSocket = (config: SocketConfig) => {
 		}
 	})
 
+	ev.on('username-mapping.update', async ({ lid, username }) => {
+		try {
+			if (username) {
+				await signalRepository.usernameMapping.storeUsernameMappings([{ lid, username }])
+			} else {
+				await signalRepository.usernameMapping.removeUsernameMappings([lid])
+			}
+		} catch (error) {
+			logger.warn({ lid, username, error }, 'Failed to store username mapping')
+		}
+	})
+
 	registerSocketEndHandler(() => {
 		if (awaitingSyncTimeout) {
 			clearTimeout(awaitingSyncTimeout)
@@ -1547,6 +1584,8 @@ export const makeChatsSocket = (config: SocketConfig) => {
 		updateProfileStatus,
 		updateProfileName,
 		updateBlockStatus,
+		blockContact: (jid: string) => updateBlockStatus(jid, 'block'),
+		unblockContact: (jid: string) => updateBlockStatus(jid, 'unblock'),
 		updateDisableLinkPreviewsPrivacy,
 		updateCallPrivacy,
 		updateMessagesPrivacy,

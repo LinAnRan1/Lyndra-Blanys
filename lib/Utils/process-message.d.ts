@@ -13,6 +13,11 @@ type ProcessMessageContext = {
     getMessage: SocketConfig['getMessage'];
 };
 /** Cleans a received message to further processing */
+/**
+ * The key to put in a placeholder-resend request to the phone: no device/agent in the JIDs, and no
+ * participant for your own messages or one-to-one chats (the phone does not store those with one).
+ */
+export declare const buildPlaceholderResendKey: (messageKey: WAMessageKey, meId: string, meLid: string) => WAMessageKey;
 export declare const cleanMessage: (message: WAMessage, meId: string, meLid: string) => void;
 export declare const isRealMessage: (message: WAMessage) => boolean;
 export declare const shouldIncrementChatUnread: (message: WAMessage) => boolean;
@@ -47,7 +52,7 @@ type EventContext = {
  * @param ctx additional info about the poll required for decryption
  * @returns list of SHA256 options
  */
-export declare function decryptPollVote({ encPayload, encIv }: proto.Message.IPollEncValue, { pollCreatorJid, pollMsgId, pollEncKey, voterJid }: PollContext): proto.Message.PollVoteMessage;
+export declare function decryptPollVote({ encPayload, encIv }: proto.Message.IPollEncValue, { pollCreatorJid, pollMsgId, pollEncKey, voterJid }: PollContext): proto.Message.PollVoteMessage & proto.Message.PollVoteMessage.$Properties;
 /**
  * Decrypt an event response
  * @param response encrypted event response
@@ -63,8 +68,8 @@ export declare function decryptMessageEdit({ encPayload, encIv }: {
     originalMsgId: string;
     editEncKey: Uint8Array;
     editorJid: string;
-}): proto.Message;
-export declare function decryptEventResponse({ encPayload, encIv }: proto.Message.IPollEncValue, { eventCreatorJid, eventMsgId, eventEncKey, responderJid }: EventContext): proto.Message.EventResponseMessage;
+}): proto.Message & proto.Message.$Shape;
+export declare function decryptEventResponse({ encPayload, encIv }: proto.Message.IPollEncValue, { eventCreatorJid, eventMsgId, eventEncKey, responderJid }: EventContext): proto.Message.EventResponseMessage & proto.Message.EventResponseMessage.$Properties;
 declare const processMessage: (message: WAMessage, { shouldProcessHistoryMsg, placeholderResendCache, ev, creds, signalRepository, keyStore, logger, options, getMessage }: ProcessMessageContext) => Promise<void>;
 export default processMessage;
 //# sourceMappingURL=process-message.d.ts.map

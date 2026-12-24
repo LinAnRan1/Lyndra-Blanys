@@ -13,7 +13,7 @@ export declare const reduceBinaryNodeToDictionary: (node: BinaryNode, tag: strin
 export declare const getBinaryNodeMessages: ({ content }: BinaryNode) => proto.WebMessageInfo[];
 export declare function binaryNodeToString(node: BinaryNode | BinaryNode['content'], i?: number): string;
 export declare const getBinaryNodeFilter: (nodes: BinaryNode[] | undefined) => boolean;
-export declare const getAdditionalNode: (name: string) => BinaryNode[];
+export declare const getAdditionalNode: (name: string, nativeFlowName?: string) => BinaryNode[];
 type BizSourceMessage = {
     buttonsMessage?: unknown;
     listMessage?: unknown;

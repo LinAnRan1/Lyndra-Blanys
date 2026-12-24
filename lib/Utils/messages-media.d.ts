@@ -22,11 +22,16 @@ export declare const getRawMediaUploadData: (media: WAMediaUpload, mediaType: Me
 }>;
 /** generates all the keys required to encrypt/decrypt & sign a media message */
 export declare function getMediaKeys(buffer: Uint8Array | string | null | undefined, mediaType: MediaType): Promise<MediaDecryptionKeyInfo>;
-/** Extracts one frame of a video as a JPEG buffer using FFMPEG (no shell involved). */
 export declare const extractVideoThumb: (path: string, time: string, size: {
     width: number;
     height: number;
 }) => Promise<Buffer<ArrayBuffer>>;
+/** full width, height and duration (seconds) of the first video stream */
+export declare const probeVideo: (path: string) => Promise<{
+    width: number | undefined;
+    height: number | undefined;
+    duration: number | undefined;
+}>;
 export declare const extractImageThumb: (bufferOrFilePath: Readable | Buffer | string, width?: number) => Promise<{
     buffer: any;
     original: {
@@ -47,9 +52,11 @@ export declare function getAudioDuration(buffer: Buffer | string | Readable): Pr
 /**
   referenced from and modifying https://github.com/wppconnect-team/wa-js/blob/main/src/chat/functions/prepareAudioWaveform.ts
  */
-export declare function getAudioWaveform(buffer: Buffer | string | Readable, logger?: ILogger): Promise<Uint8Array<ArrayBuffer> | undefined>;
+export declare function getAudioWaveform(buffer: Buffer | string | Readable, logger?: ILogger): Promise<Uint8Array<ArrayBufferLike> | undefined>;
 export declare const toReadable: (buffer: Buffer) => Readable;
-export declare const toBuffer: (stream: Readable) => Promise<Buffer<ArrayBuffer>>;
+export declare const toBuffer: (stream: Readable, { maxBytes }?: {
+    maxBytes?: number;
+}) => Promise<Buffer<ArrayBuffer>>;
 export declare const getStream: (item: WAMediaUpload, opts?: RequestInit & {
     maxContentLength?: number;
 }) => Promise<{
@@ -74,6 +81,7 @@ export declare function generateThumbnail(file: string, mediaType: 'video' | 'im
         width: number;
         height: number;
     } | undefined;
+    duration: number | undefined;
 }>;
 export declare const getHttpStream: (url: string | URL, options?: RequestInit & {
     isStream?: true;
@@ -140,7 +148,7 @@ export declare const decodeMediaRetryNode: (node: BinaryNode) => {
 export declare const decryptMediaRetryData: ({ ciphertext, iv }: {
     ciphertext: Uint8Array;
     iv: Uint8Array;
-}, mediaKey: Uint8Array, msgId: string) => proto.MediaRetryNotification;
+}, mediaKey: Uint8Array, msgId: string) => proto.MediaRetryNotification & proto.MediaRetryNotification.$Properties;
 export declare const getStatusCodeForMediaRetry: (code: number) => 200 | 412 | 404 | 418;
 export {};
 //# sourceMappingURL=messages-media.d.ts.map

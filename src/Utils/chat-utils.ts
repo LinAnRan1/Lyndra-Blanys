@@ -19,7 +19,7 @@ import {
 	LabelAssociationType,
 	type MessageLabelAssociation
 } from '../Types/LabelAssociation'
-import { type BinaryNode, getBinaryNodeChild, getBinaryNodeChildren, isJidGroup, jidNormalizedUser } from '../WABinary'
+import { type BinaryNode, getBinaryNodeChild, getBinaryNodeChildren, isJidGroup, isLidUser, jidNormalizedUser } from '../WABinary'
 import { aesDecrypt, aesEncrypt, hmacSign } from './crypto'
 import { GroupHistoryToggleMode } from '../Types/GroupMetadata'
 import { toNumber } from './generics'
@@ -1007,6 +1007,9 @@ export const processSyncAction = (
 				phoneNumber: undefined
 			}
 		])
+		if (action.lidContactAction.username && isLidUser(id)) {
+			ev.emit('username-mapping.update', { lid: id!, username: action.lidContactAction.username })
+		}
 	} else if (action?.privacySettingChannelsPersonalisedRecommendationAction) {
 		ev.emit('settings.update', {
 			setting: 'channelsPersonalisedRecommendation',

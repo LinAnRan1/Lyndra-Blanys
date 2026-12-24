@@ -10,6 +10,7 @@ import { join } from 'path'
 import { Readable, Transform } from 'stream'
 import { URL } from 'url'
 import { proto } from '../../WAProto/index.js'
+import { MAX_TRANSCODE_OUTPUT_BYTES } from './media-limits.js'
 import {
 	DEFAULT_ORIGIN,
 	MEDIA_HKDF_KEY_MAPPING,
@@ -121,43 +122,100 @@ export async function getMediaKeys(
 }
 
 /** Extracts one frame of a video as a JPEG buffer using FFMPEG (no shell involved). */
-export const extractVideoThumb = async (path: string, time: string, size: { width: number; height: number }) => {
-	const ffmpeg = spawn(
-		'ffmpeg',
-		[
-			'-loglevel',
-			'error',
-			'-ss',
-			String(time),
-			'-i',
-			path,
-			'-an',
-			'-sn',
-			'-dn',
-			'-map_metadata',
-			'-1',
-			'-vf',
-			`scale=${size.width}:-1`,
-			'-frames:v',
-			'1',
-			'-c:v',
-			'mjpeg',
-			'-f',
-			'image2pipe',
-			'pipe:1'
-		],
-		{ stdio: ['ignore', 'pipe', 'pipe'] }
-	)
+const videoThumbArgs = (path: string, time: string, filter: string) => [
+	'-loglevel',
+	'error',
+	'-ss',
+	String(time),
+	'-i',
+	path,
+	'-an',
+	'-sn',
+	'-dn',
+	'-map_metadata',
+	'-1',
+	'-vf',
+	filter,
+	'-frames:v',
+	'1',
+	'-c:v',
+	'mjpeg',
+	'-f',
+	'image2pipe',
+	'pipe:1'
+]
+
+/** runs a small ffmpeg/ffprobe job; the output is capped and the process is killed if it passes the cap or the time */
+const runMediaTool = async (tool: 'ffmpeg' | 'ffprobe', args: string[], maxOutputBytes: number, timeoutMs: number) => {
+	const child = spawn(tool, args, { stdio: ['ignore', 'pipe', 'pipe'] })
 	const stdout: Buffer[] = []
 	const stderrChunks: Buffer[] = []
-	ffmpeg.stdout.on('data', (chunk: Buffer) => stdout.push(chunk))
-	ffmpeg.stderr.on('data', (chunk: Buffer) => stderrChunks.push(chunk))
-	const [code] = await once(ffmpeg, 'close')
+	let size = 0
+	let overflow = false
+	const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs)
+	child.stdout.on('data', (chunk: Buffer) => {
+		size += chunk.length
+		if (size > maxOutputBytes) {
+			overflow = true
+			child.kill('SIGKILL')
+			return
+		}
+
+		stdout.push(chunk)
+	})
+	child.stderr.on('data', (chunk: Buffer) => {
+		if (stderrChunks.length < 64) {
+			stderrChunks.push(chunk)
+		}
+	})
+	const [code] = await Promise.race([once(child, 'close'), once(child, 'error').then(([error]) => Promise.reject(error))]).finally(() =>
+		clearTimeout(timer)
+	)
+	if (overflow) {
+		throw new Boom(`${tool} output passed ${maxOutputBytes} bytes`)
+	}
+
 	if (code !== 0) {
-		throw new Boom(`FFmpeg failed (code ${code}):\n` + Buffer.concat(stderrChunks).toString('utf8'))
+		throw new Boom(`${tool} failed (code ${code}):\n` + Buffer.concat(stderrChunks).toString('utf8'))
 	}
 
 	return Buffer.concat(stdout)
+}
+
+const VIDEO_THUMB_MAX_EDGE = 480
+
+export const extractVideoThumb = async (path: string, time: string, size: { width: number; height: number }) => {
+	return runMediaTool('ffmpeg', videoThumbArgs(path, time, `scale=${size.width}:-1`), MAX_TRANSCODE_OUTPUT_BYTES, 60_000)
+}
+
+/** a video poster that fits in a maxEdge box, aspect ratio kept */
+const extractVideoThumbAtMaxEdge = (path: string, time: string, maxEdge: number) => {
+	return runMediaTool(
+		'ffmpeg',
+		videoThumbArgs(path, time, `scale=${maxEdge}:${maxEdge}:force_original_aspect_ratio=decrease`),
+		MAX_TRANSCODE_OUTPUT_BYTES,
+		60_000
+	)
+}
+
+/** full width, height and duration (seconds) of the first video stream */
+export const probeVideo = async (path: string) => {
+	const out = await runMediaTool(
+		'ffprobe',
+		['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,duration:format=duration', '-of', 'json', path],
+		1024 * 1024,
+		30_000
+	)
+	const info = JSON.parse(out.toString('utf8'))
+	const stream = info.streams?.[0] || {}
+	const width = Number(stream.width)
+	const height = Number(stream.height)
+	const duration = Number(stream.duration ?? info.format?.duration)
+	return {
+		width: Number.isFinite(width) && width > 0 ? width : undefined,
+		height: Number.isFinite(height) && height > 0 ? height : undefined,
+		duration: Number.isFinite(duration) && duration > 0 ? duration : undefined
+	}
 }
 
 export const extractImageThumb = async (bufferOrFilePath: Readable | Buffer | string, width = 32) => {
@@ -309,6 +367,17 @@ export async function getAudioWaveform(buffer: Buffer | string | Readable, logge
 		return waveform
 	} catch (e) {
 		logger?.debug('Failed to generate waveform: ' + e)
+		// audio-decode is optional; fall back to ffmpeg when it is not installed
+		try {
+			const { waveformFromFfmpeg } = await import('./voice-note.js')
+			let data: Buffer
+			if (Buffer.isBuffer(buffer)) data = buffer
+			else if (typeof buffer === 'string') data = await toBuffer(createReadStream(buffer))
+			else data = await toBuffer(buffer)
+			return await waveformFromFfmpeg(data)
+		} catch (fallbackErr) {
+			logger?.debug('ffmpeg waveform fallback failed: ' + fallbackErr)
+		}
 	}
 }
 
@@ -319,13 +388,23 @@ export const toReadable = (buffer: Buffer) => {
 	return readable
 }
 
-export const toBuffer = async (stream: Readable) => {
+export const toBuffer = async (stream: Readable, { maxBytes = 0 }: { maxBytes?: number } = {}) => {
 	const chunks: Buffer[] = []
-	for await (const chunk of stream) {
-		chunks.push(chunk)
+	let total = 0
+	try {
+		for await (const chunk of stream) {
+			const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+			total += buffer.length
+			if (maxBytes > 0 && total > maxBytes) {
+				throw new Boom(`media exceeds the ${maxBytes} byte limit`, { statusCode: 413 })
+			}
+
+			chunks.push(buffer)
+		}
+	} finally {
+		stream.destroy()
 	}
 
-	stream.destroy()
 	return Buffer.concat(chunks)
 }
 
@@ -362,6 +441,7 @@ export async function generateThumbnail(
 ) {
 	let thumbnail: string | undefined
 	let originalImageDimensions: { width: number; height: number } | undefined
+	let duration: number | undefined
 	if (mediaType === 'image') {
 		const { buffer, original } = await extractImageThumb(file)
 		thumbnail = buffer.toString('base64')
@@ -372,17 +452,30 @@ export async function generateThumbnail(
 			}
 		}
 	} else if (mediaType === 'video') {
+		// the poster is up to 480 px (the size the web client uses), not a 32 px smear
 		try {
-			const buff = await extractVideoThumb(file, '00:00:00', { width: 32, height: 32 })
+			const buff = await extractVideoThumbAtMaxEdge(file, '00:00:00', VIDEO_THUMB_MAX_EDGE)
 			thumbnail = buff.toString('base64')
 		} catch (err) {
 			options.logger?.debug('could not generate video thumb: ' + err)
+		}
+
+		try {
+			const info = await probeVideo(file)
+			if (info.width && info.height) {
+				originalImageDimensions = { width: info.width, height: info.height }
+			}
+
+			duration = info.duration
+		} catch (err) {
+			options.logger?.debug('could not probe video: ' + err)
 		}
 	}
 
 	return {
 		thumbnail,
-		originalImageDimensions
+		originalImageDimensions,
+		duration
 	}
 }
 
@@ -452,7 +545,7 @@ export const encryptedStream = async (
 			if (
 				type === 'remote' &&
 				(opts as any)?.maxContentLength &&
-				fileLength + data.length > (opts as any).maxContentLength
+				fileLength > (opts as any).maxContentLength
 			) {
 				throw new Boom(`content length exceeded when encrypting "${type}"`, {
 					data: { media, type }

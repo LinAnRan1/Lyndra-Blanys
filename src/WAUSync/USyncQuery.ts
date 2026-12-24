@@ -3,10 +3,15 @@ import { type BinaryNode, getBinaryNodeChild } from '../WABinary'
 import { USyncBotProfileProtocol } from './Protocols/UsyncBotProfileProtocol'
 import { USyncLIDProtocol } from './Protocols/UsyncLIDProtocol'
 import {
+	USyncBusinessProtocol,
 	USyncContactProtocol,
 	USyncDeviceProtocol,
 	USyncDisappearingModeProtocol,
+	USyncFeatureProtocol,
+	USyncPictureProtocol,
+	USyncSidelistProtocol,
 	USyncStatusProtocol,
+	USyncTextStatusProtocol,
 	USyncUsernameProtocol
 } from './Protocols'
 import { USyncUser } from './USyncUser'
@@ -124,6 +129,31 @@ export class USyncQuery {
 
 	withBotProfileProtocol() {
 		this.protocols.push(new USyncBotProfileProtocol())
+		return this
+	}
+
+	withBusinessProtocol(profileVersion = '2') {
+		this.protocols.push(new USyncBusinessProtocol(profileVersion))
+		return this
+	}
+
+	withPictureProtocol(type: 'image' | 'preview' = 'image') {
+		this.protocols.push(new USyncPictureProtocol(type))
+		return this
+	}
+
+	withFeatureProtocol(features?: readonly string[]) {
+		this.protocols.push(new USyncFeatureProtocol(features))
+		return this
+	}
+
+	withTextStatusProtocol() {
+		this.protocols.push(new USyncTextStatusProtocol())
+		return this
+	}
+
+	withSidelistProtocol(lidAddressing = true) {
+		this.protocols.push(new USyncSidelistProtocol(lidAddressing))
 		return this
 	}
 

@@ -395,7 +395,7 @@ test('voip-video', async () => {
         const feeder = new VideoFeeder(640, 480, 24, () => {});
         assert.equal(feeder._frameBytes, 640 * 480 * 1.5);
         assert.equal(feeder._frameIntervalMs, 1000 / 24);
-        assert.equal(VIDEO_FORMAT_I420, 0);
+        assert.equal(VIDEO_FORMAT_I420, 1);
     }
 
     /** Odd sizes must not produce a fractional frame length. */

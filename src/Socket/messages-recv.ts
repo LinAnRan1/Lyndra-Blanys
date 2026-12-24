@@ -27,6 +27,7 @@ import {
 	ACCOUNT_RESTRICTED_TEXT,
 	aesDecryptCTR,
 	aesEncryptGCM,
+	buildPlaceholderResendKey,
 	cleanMessage,
 	Curve,
 	decodeMediaRetryNode,
@@ -54,6 +55,8 @@ import {
 	xmppSignedPreKey,
 	RETRYABLE_ACK_CODES
 } from '../Utils'
+import { RetryReason } from '../Utils/message-retry-manager'
+import { parseUsernameNotification, type UsernameNotification } from '../Utils/username-notification.js'
 import { makeMutex } from '../Utils/make-mutex'
 import { makeOfflineNodeProcessor, type MessageType } from '../Utils/offline-node-processor'
 import { buildAckStanza } from '../Utils/stanza-ack'
@@ -212,7 +215,7 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 		const pdoMessage = {
 			placeholderMessageResendRequest: [
 				{
-					messageKey
+					messageKey: buildPlaceholderResendKey(messageKey, authState.creds.me.id, authState.creds.me.lid || '')
 				}
 			],
 			peerDataOperationRequestType: proto.Message.PeerDataOperationRequestType.PLACEHOLDER_MESSAGE_RESEND
@@ -226,6 +229,22 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 		}, 8_000)
 
 		return sendPeerDataOperationMessage(pdoMessage)
+	}
+
+	const handleUsernameNotification = (notification: UsernameNotification) => {
+		const id = notification.id ? jidNormalizedUser(notification.id) : null
+		if (id) {
+			if (notification.username || notification.hasInfo) {
+				ev.emit('username-mapping.update', { lid: id, username: notification.username })
+			}
+
+			ev.emit('contacts.update', [{ id, username: notification.username ?? undefined }])
+		}
+
+		ev.emit('username.update', { ...notification, id })
+		if (id && notification.self && notification.hasInfo) {
+			ev.emit('creds.update', { me: { ...authState.creds.me!, username: notification.username ?? undefined } })
+		}
 	}
 
 	const handleMexNotification = async (node: BinaryNode) => {
@@ -268,6 +287,20 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 				case 'MessageCappingInfoNotification':
 					handleMessageCappingNotification(data)
 					break
+
+				case 'UsernameSetNotification':
+				case 'UsernameDeleteNotification':
+				case 'UsernameUpdateNotification':
+				case 'AccountSyncUsernameNotification': {
+					const notification = parseUsernameNotification(opName, data)
+					if (notification) {
+						handleUsernameNotification(notification)
+					} else {
+						logger.warn({ opName }, 'username notification missing payload')
+					}
+
+					break
+				}
 
 				// newsletter ops still use the legacy <mex> child structure
 				case 'NotificationNewsletterUpdate':
@@ -572,7 +605,11 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 		await query(stanza)
 	}
 
-	const sendRetryRequest = async (node: BinaryNode, forceIncludeKeys = false) => {
+	const sendRetryRequest = async (
+		node: BinaryNode,
+		forceIncludeKeys = false,
+		errorCode: RetryReason = RetryReason.UnknownError
+	) => {
 		const { fullMessage } = decodeMessageNode(node, authState.creds.me!.id, authState.creds.me!.lid || '')
 		const { key: msgKey } = fullMessage
 		const msgId = msgKey.id!
@@ -610,22 +647,29 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 
 		const { account, signedPreKey, signedIdentityKey: identityKey } = authState.creds
 		const fromJid = node.attrs.from!
+		const encNode = getBinaryNodeChild(node, 'enc')
+		// only a 1:1 (msg / pkmsg) failure points at the pairwise session; a group message failing is a sender key problem
+		const isDirectSessionFailure = encNode?.attrs.type === 'msg' || encNode?.attrs.type === 'pkmsg'
 
 		// Check if we should recreate the session
 		let shouldRecreateSession = false
 		let recreateReason = ''
 
-		if (enableAutoSessionRecreation && messageRetryManager && retryCount > 1) {
+		if (enableAutoSessionRecreation && messageRetryManager && retryCount > 1 && isDirectSessionFailure) {
 			try {
-				// Check if we have a session with this JID
-				const sessionId = signalRepository.jidToSignalProtocolAddress(fromJid)
-				const hasSession = await signalRepository.validateSession(fromJid)
-				const result = messageRetryManager.shouldRecreateSession(fromJid, hasSession.exists)
+				// rebuild only the session of the device that sent the message
+				const sessionJid = node.attrs.participant || fromJid
+				const sessionId = signalRepository.jidToSignalProtocolAddress(sessionJid)
+				const hasSession = await signalRepository.validateSession(sessionJid)
+				const result = messageRetryManager.shouldRecreateSession(sessionJid, hasSession.exists, errorCode)
 				shouldRecreateSession = result.recreate
 				recreateReason = result.reason
 
 				if (shouldRecreateSession) {
-					logger.debug({ fromJid, retryCount, reason: recreateReason }, 'recreating session for retry')
+					logger.debug(
+						{ fromJid: sessionJid, retryCount, errorCode, reason: recreateReason },
+						'recreating session for retry'
+					)
 					// Delete existing session to force recreation
 					await authState.keys.set({ session: { [sessionId]: null } })
 					forceIncludeKeys = true
@@ -674,7 +718,7 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 							t: node.attrs.t!,
 							v: '1',
 							// ADD ERROR FIELD
-							error: '0'
+							error: errorCode.toString()
 						}
 					},
 					{
@@ -1130,6 +1174,10 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 				break
 			case 'link_code_companion_reg':
 				const linkCodeCompanionReg = getBinaryNodeChild(node, 'link_code_companion_reg')
+				logger.info(
+					{ stage: linkCodeCompanionReg?.attrs?.stage, from: node.attrs.from },
+					'link code pairing notification received'
+				)
 				const ref = toRequiredBuffer(getBinaryNodeChildBuffer(linkCodeCompanionReg, 'link_code_pairing_ref'))
 				const primaryIdentityPublicKey = toRequiredBuffer(
 					getBinaryNodeChildBuffer(linkCodeCompanionReg, 'primary_identity_pub')
@@ -1195,6 +1243,7 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 					]
 				})
 				authState.creds.registered = true
+				logger.info({ jid: authState.creds.me?.id }, 'companion_finish accepted, device registered')
 				ev.emit('creds.update', authState.creds)
 				break
 			case 'privacy_token':
@@ -1312,6 +1361,25 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 		await msgRetryCache.set(key, newValue)
 	}
 
+	/** the other address of a 1:1 chat (LID <-> phone number) from the stored mapping, undefined for groups or unknown users */
+	const getAlternateChatJid = async (jid: string): Promise<string | undefined> => {
+		try {
+			if (isLidUser(jid)) {
+				const pn = await signalRepository.lidMapping.getPNForLID(jid)
+				return pn ? jidNormalizedUser(pn) : undefined
+			}
+
+			if (isPnUser(jid)) {
+				const lid = await signalRepository.lidMapping.getLIDForPN(jid)
+				return lid ? jidNormalizedUser(lid) : undefined
+			}
+		} catch (error) {
+			logger.debug({ jid, error }, 'no alternate address for the retry lookup')
+		}
+
+		return undefined
+	}
+
 	const sendMessagesAgain = async (
 		key: WAMessageKey,
 		ids: string[],
@@ -1324,6 +1392,9 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 		const retryCount = +retryNode.attrs.count! || 1
 		const msgId = ids[0]
 
+		// the receipt may name the chat by LID while we sent (and cached) the message to the phone number, or the other way round
+		const alternateRemoteJid = await getAlternateChatJid(remoteJid)
+
 		// Try to get messages from cache first, then fallback to getMessage
 		const msgs: (proto.IMessage | undefined)[] = []
 		for (const id of ids) {
@@ -1331,7 +1402,9 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 
 			// Try to get from retry cache first if enabled
 			if (messageRetryManager) {
-				const cachedMsg = messageRetryManager.getRecentMessage(remoteJid, id)
+				const cachedMsg =
+					messageRetryManager.getRecentMessage(remoteJid, id) ||
+					(alternateRemoteJid ? messageRetryManager.getRecentMessage(alternateRemoteJid, id) : undefined)
 				if (cachedMsg) {
 					msg = cachedMsg.message
 					logger.debug({ jid: remoteJid, id }, 'found message in retry cache')
@@ -1344,6 +1417,10 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 			// Fallback to getMessage if not found in cache
 			if (!msg) {
 				msg = await getMessage({ ...key, id })
+				if (!msg && alternateRemoteJid) {
+					msg = await getMessage({ ...key, remoteJid: alternateRemoteJid, id })
+				}
+
 				if (msg) {
 					logger.debug({ jid: remoteJid, id }, 'found message via getMessage')
 					// Also mark as successful if found via getMessage
@@ -1409,10 +1486,17 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 		let shouldRecreateSession = false
 		let recreateReason = ''
 
-		if (enableAutoSessionRecreation && messageRetryManager && retryCount > 1 && !injectedFromBundle) {
+		if (
+			enableAutoSessionRecreation &&
+			messageRetryManager &&
+			retryCount > 1 &&
+			!injectedFromBundle &&
+			!isJidGroup(remoteJid)
+		) {
 			try {
 				const hasSession = await signalRepository.validateSession(participant)
-				const result = messageRetryManager.shouldRecreateSession(participant, hasSession.exists)
+				const retryErrorCode = messageRetryManager.parseRetryErrorCode(retryNode.attrs.error)
+				const result = messageRetryManager.shouldRecreateSession(participant, hasSession.exists, retryErrorCode)
 				shouldRecreateSession = result.recreate
 				recreateReason = result.reason
 
@@ -1619,7 +1703,7 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 			}
 
 			await messageMutex.mutex(async () => {
-				await decrypt()
+				const decryptionErrorCode = await decrypt()
 
 				if (msg.key?.remoteJid && msg.key?.id && msg.message && messageRetryManager) {
 					messageRetryManager.addRecentMessage(msg.key.remoteJid, msg.key.id, msg.message)
@@ -1719,7 +1803,7 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 								}
 
 								const encNode = getBinaryNodeChild(node, 'enc')
-								await sendRetryRequest(node, !encNode)
+								await sendRetryRequest(node, !encNode, decryptionErrorCode)
 								if (retryRequestDelayMs) {
 									await delay(retryRequestDelayMs)
 								}
@@ -1842,7 +1926,14 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 		} catch (error) {
 			logger.error({ error, node: binaryNodeToString(node) }, 'error in handling call')
 		} finally {
-			await sendMessageAck(node).catch(ackErr => logger.error({ ackErr }, 'failed to ack call'))
+			// A waiting-room update has to be acknowledged with its own type, or the
+			// link call never leaves the waiting room.
+			const ackChild = getAllBinaryNodeChildren(node)[0]
+			const ackNode: BinaryNode =
+				ackChild?.tag === 'waiting_room_update' && !node.attrs.type
+					? { ...node, attrs: { ...node.attrs, type: 'waiting_room_update' } }
+					: node
+			await sendMessageAck(ackNode).catch(ackErr => logger.error({ ackErr }, 'failed to ack call'))
 		}
 	}
 
@@ -2031,6 +2122,21 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 	// recv a message
 	ws.on('CB:message', async (node: BinaryNode) => {
 		await processNode('message', node, 'processing message', handleMessage)
+	})
+
+	// a `<status>` stanza from the status broadcast (or a group) carries a message like `<message>` does; anything else is only acked
+	ws.on('CB:status', async (node: BinaryNode) => {
+		const { id, from, participant, type } = node.attrs
+		const readable = Array.isArray(node.content) && node.content.some(child => child.tag === 'enc' || child.tag === 'plaintext')
+		if (readable && from && (isJidStatusBroadcast(from) || isJidGroup(from))) {
+			await processNode('message', node, 'processing status', handleMessage)
+			return
+		}
+
+		const attrs: BinaryNode['attrs'] = { id: id!, to: from!, class: 'status' }
+		if (participant) attrs.participant = participant
+		if (type) attrs.type = type
+		await sendNode({ tag: 'ack', attrs }).catch(error => onUnexpectedError(error, 'acking status'))
 	})
 
 	ws.on('CB:call', async (node: BinaryNode) => {

@@ -1,5 +1,6 @@
 import { Boom } from '@hapi/boom'
 import { proto } from '../../WAProto/index.js'
+import { getNativeFlowName } from '../Utils/native-flow.js'
 import { type BinaryNode } from './types'
 
 // some extra useful utilities
@@ -172,16 +173,16 @@ const FLOW_NAME: Record<string, string> = {
 	send_location: 'send_location'
 }
 
-export const getAdditionalNode = (name: string): BinaryNode[] => {
+export const getAdditionalNode = (name: string, nativeFlowName?: string): BinaryNode[] => {
 	const lowerName = name.toLowerCase()
 	const timestamp = Math.floor(Date.now() / 1000) - 77_980_457
-	const orderResponse = ORDER_RESPONSE_NAME[lowerName]
+	const orderResponse = Object.prototype.hasOwnProperty.call(ORDER_RESPONSE_NAME, lowerName) ? ORDER_RESPONSE_NAME[lowerName] : undefined
 	if (orderResponse) {
 		return [{ tag: 'biz', attrs: { native_flow_name: orderResponse }, content: [] }]
 	}
 
 	const baseAttrs = { actual_actors: '2', host_storage: '2', privacy_mode_ts: `${timestamp}` }
-	const flowName = FLOW_NAME[lowerName]
+	const flowName = Object.prototype.hasOwnProperty.call(FLOW_NAME, lowerName) ? FLOW_NAME[lowerName] : undefined
 	if (flowName || ['interactive', 'buttons', 'list'].includes(lowerName)) {
 		return [
 			{
@@ -192,7 +193,7 @@ export const getAdditionalNode = (name: string): BinaryNode[] => {
 					{
 						tag: 'interactive',
 						attrs: { type: 'native_flow', v: '1' },
-						content: [{ tag: 'native_flow', attrs: { v: '9', name: flowName ?? 'mixed' }, content: [] }]
+						content: [{ tag: 'native_flow', attrs: { v: '9', name: flowName ?? nativeFlowName ?? 'mixed' }, content: [] }]
 					}
 				]
 			}
@@ -218,5 +219,12 @@ type BizSourceMessage = {
 export const getBizBinaryNode = (message: BizSourceMessage): BinaryNode => {
 	const buttonName = message.interactiveMessage?.nativeFlowMessage?.buttons?.[0]?.name
 	const kind = message.listMessage ? 'list' : message.buttonsMessage ? 'buttons' : (buttonName ?? 'interactive')
+	const lower = kind.toLowerCase()
+	const handled = Object.prototype.hasOwnProperty.call(ORDER_RESPONSE_NAME, lower) || Object.prototype.hasOwnProperty.call(FLOW_NAME, lower) || ['list', 'buttons'].includes(lower)
+	if (!handled && message.interactiveMessage) {
+		// a plain native flow (cta_copy, quick_reply, ...): name it after its first valid button
+		return getAdditionalNode('interactive', getNativeFlowName(message))[0]!
+	}
+
 	return getAdditionalNode(kind)[0]!
 }

@@ -1,5 +1,6 @@
 import { Mutex } from 'async-mutex'
-import { mkdir, readFile, stat, unlink, writeFile } from 'fs/promises'
+import { randomBytes } from 'crypto'
+import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { proto } from '../../WAProto/index.js'
 import type { AuthenticationCreds, AuthenticationState, SignalDataTypeMap } from '../Types'
@@ -36,6 +37,18 @@ const getFileLock = (path: string): Mutex => {
 export const useMultiFileAuthState = async (
 	folder: string
 ): Promise<{ state: AuthenticationState; saveCreds: () => Promise<void> }> => {
+	// write to a temporary file and rename, so a crash never leaves a half-written auth file
+	const writeFileAtomic = async (filePath: string, data: string) => {
+		const tempPath = `${filePath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
+		try {
+			await writeFile(tempPath, data, { mode: 0o600 })
+			await rename(tempPath, filePath)
+		} catch (error) {
+			await unlink(tempPath).catch(() => {})
+			throw error
+		}
+	}
+
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	const writeData = async (data: any, file: string) => {
 		const filePath = join(folder, fixFileName(file)!)
@@ -43,48 +56,62 @@ export const useMultiFileAuthState = async (
 
 		return mutex.acquire().then(async release => {
 			try {
-				await writeFile(filePath, JSON.stringify(data, BufferJSON.replacer))
+				await writeFileAtomic(filePath, JSON.stringify(data, BufferJSON.replacer))
 			} finally {
 				release()
 			}
 		})
 	}
 
-	const readData = async (file: string) => {
-		try {
-			const filePath = join(folder, fixFileName(file)!)
-			const mutex = getFileLock(filePath)
+	/**
+	 * a missing file is `null`. An unreadable or corrupt file throws when `strict` (the credentials, so a damaged
+	 * creds.json is never replaced by a brand new identity), and is treated as missing otherwise (a Signal key
+	 * file, which the retry flow rebuilds for that device only).
+	 */
+	const readData = async (file: string, strict = false) => {
+		const filePath = join(folder, fixFileName(file)!)
+		const mutex = getFileLock(filePath)
 
-			return await mutex.acquire().then(async release => {
-				try {
-					const data = await readFile(filePath, { encoding: 'utf-8' })
-					return JSON.parse(data, BufferJSON.reviver)
-				} finally {
-					release()
+		return mutex.acquire().then(async release => {
+			try {
+				const data = await readFile(filePath, { encoding: 'utf-8' })
+				return JSON.parse(data, BufferJSON.reviver)
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException)?.code === 'ENOENT' || !strict) {
+					return null
 				}
-			})
-		} catch (error) {
-			return null
-		}
+
+				throw Object.assign(new Error(`failed to read auth file ${filePath}: ${(error as Error).message}`), { cause: error })
+			} finally {
+				release()
+			}
+		})
 	}
 
 	const removeData = async (file: string) => {
-		try {
-			const filePath = join(folder, fixFileName(file)!)
-			const mutex = getFileLock(filePath)
+		const filePath = join(folder, fixFileName(file)!)
+		const mutex = getFileLock(filePath)
 
-			return mutex.acquire().then(async release => {
-				try {
-					await unlink(filePath)
-				} catch {
-				} finally {
-					release()
+		return mutex.acquire().then(async release => {
+			try {
+				await unlink(filePath)
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+					throw error
 				}
-			})
-		} catch {}
+			} finally {
+				release()
+			}
+		})
 	}
 
-	const folderInfo = await stat(folder).catch(() => {})
+	const folderInfo = await stat(folder).catch(error => {
+		if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+			return null
+		}
+
+		throw error
+	})
 	if (folderInfo) {
 		if (!folderInfo.isDirectory()) {
 			throw new Error(
@@ -92,12 +119,14 @@ export const useMultiFileAuthState = async (
 			)
 		}
 	} else {
-		await mkdir(folder, { recursive: true })
+		await mkdir(folder, { recursive: true, mode: 0o700 })
 	}
+
+	await chmod(folder, 0o700).catch(() => {})
 
 	const fixFileName = (file?: string) => file?.replace(/\//g, '__')?.replace(/:/g, '-')
 
-	const creds: AuthenticationCreds = (await readData('creds.json')) || initAuthCreds()
+	const creds: AuthenticationCreds = (await readData('creds.json', true)) || initAuthCreds()
 
 	return {
 		state: {
@@ -124,7 +153,7 @@ export const useMultiFileAuthState = async (
 						for (const id in data[category as keyof SignalDataTypeMap]) {
 							const value = data[category as keyof SignalDataTypeMap]![id]
 							const file = `${category}-${id}.json`
-							tasks.push(value ? writeData(value, file) : removeData(file))
+							tasks.push(value !== null && value !== undefined ? writeData(value, file) : removeData(file))
 						}
 					}
 

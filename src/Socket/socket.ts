@@ -43,8 +43,10 @@ import {
 	makeNoiseHandler,
 	promiseTimeout,
 	signedKeyPair,
+	stripUsernamePrefix,
 	xmppSignedPreKey
 } from '../Utils'
+import { isAndroidBrowser } from '../Utils/android-browser.js'
 import {
 	assertNodeErrorFree,
 	type BinaryNode,
@@ -53,6 +55,7 @@ import {
 	getAllBinaryNodeChildren,
 	getBinaryNodeChild,
 	getBinaryNodeChildren,
+	isHostedLidUser,
 	isLidUser,
 	jidDecode,
 	jidEncode,
@@ -100,7 +103,7 @@ export const makeSocket = (config: SocketConfig) => {
 		)
 	}
 
-	if (browser[1].toLocaleLowerCase().includes('android')) {
+	if (isAndroidBrowser(browser)) {
 		logger.warn(
 			'⚠️ Using the Android browser is experimental and may lead to unexpected behavior. Use at your own risk.'
 		)
@@ -121,7 +124,7 @@ export const makeSocket = (config: SocketConfig) => {
 		throw new Boom('Mobile API is not supported anymore', { statusCode: DisconnectReason.loggedOut })
 	}
 
-	if (url.protocol === 'wss' && authState?.creds?.routingInfo) {
+	if (url.protocol === 'wss:' && authState?.creds?.routingInfo) {
 		url.searchParams.append('ED', authState.creds.routingInfo.toString('base64url'))
 	}
 
@@ -360,6 +363,7 @@ export const makeSocket = (config: SocketConfig) => {
 	const onWhatsAppUsername = async (...usernames: Array<string | { username: string; pin?: string; usernameKey?: string }>) => {
 		const usyncQuery = new USyncQuery().withContactProtocol()
 		let added = 0
+		const requestedUsernames: string[] = []
 		for (const entry of usernames) {
 			const raw = typeof entry === 'string' ? entry : entry?.username
 			const username = typeof raw === 'string' ? raw.replace(/^@/, '').trim() : ''
@@ -374,6 +378,7 @@ export const makeSocket = (config: SocketConfig) => {
 			}
 
 			usyncQuery.withUser(user)
+			requestedUsernames.push(username)
 			added++
 		}
 
@@ -383,7 +388,17 @@ export const makeSocket = (config: SocketConfig) => {
 
 		const results = await executeUSyncQuery(usyncQuery)
 		if (results) {
-			return results.list.filter(a => !!a.contact).map(({ contact, id }) => ({ jid: id, exists: contact as boolean }))
+			const found = results.list.filter(a => !!a.contact).map(({ contact, id }) => ({ jid: id, exists: contact as boolean }))
+			// the answer has no username per entry: with one name asked, a LID answer is that name's owner
+			if (added === 1 && found.length === 1 && isLidUser(found[0]!.jid)) {
+				try {
+					await signalRepository.usernameMapping.storeUsernameMappings([{ lid: found[0]!.jid, username: requestedUsernames[0]! }])
+				} catch (error) {
+					logger?.warn?.({ error }, 'failed to store username mapping')
+				}
+			}
+
+			return found
 		}
 
 		return []
@@ -408,12 +423,54 @@ export const makeSocket = (config: SocketConfig) => {
 
 		const results = await executeUSyncQuery(usyncQuery)
 		if (results) {
-			return results.list
+			const found = results.list
 				.filter(a => typeof a.username === 'string' && a.username.length > 0)
 				.map(({ username, id }) => ({ jid: id, username: username as string }))
+			const lidPairs = found.filter(entry => isLidUser(entry.jid)).map(({ jid, username }) => ({ lid: jid, username }))
+			if (lidPairs.length) {
+				try {
+					await signalRepository.usernameMapping.storeUsernameMappings(lidPairs)
+				} catch (error) {
+					logger?.warn?.({ error }, 'failed to store username mapping')
+				}
+			}
+
+			return found
 		}
 
 		return []
+	}
+
+	/** LID of a username: the stored mapping first, then a USync lookup (which also stores it). */
+	const getLIDForUsername = async (username: string): Promise<string | null> => {
+		const value = typeof username === 'string' ? stripUsernamePrefix(username).trim() : ''
+		if (!value) {
+			return null
+		}
+
+		const cached = await signalRepository.usernameMapping.getLIDForUsername(value)
+		if (cached) {
+			return cached
+		}
+
+		const results = await onWhatsAppUsername(value)
+		const jid = results[0]?.jid
+		return jid && isLidUser(jid) ? jid : null
+	}
+
+	/** Username of a LID: the stored mapping first, then a USync lookup (which also stores it). */
+	const getUsernameForLID = async (lid: string): Promise<string | null> => {
+		if (typeof lid !== 'string' || (!isLidUser(lid) && !isHostedLidUser(lid))) {
+			return null
+		}
+
+		const cached = await signalRepository.usernameMapping.getUsernameForLID(lid)
+		if (cached) {
+			return cached
+		}
+
+		const results = await getUsernames(lid)
+		return results[0]?.username ?? null
 	}
 
 	const pnFromLIDUSync = async (jids: string[]): Promise<LIDMapping[] | undefined> => {
@@ -452,7 +509,45 @@ export const makeSocket = (config: SocketConfig) => {
 	let epoch = 1
 	let keepAliveReq: NodeJS.Timeout
 	let qrTimer: NodeJS.Timeout
+	/** redraws the QR with the current ref, set while a pair-device QR is on screen */
+	let refreshPairingQR: (() => void) | undefined
 	let closed = false
+
+	// the Noise handshake finishes after the websocket opens; a pairing request sent in between goes out
+	// before the transport is encrypted, WhatsApp drops it and the code never reaches the phone
+	let connectionReady = false
+	const connectionReadyWaiters = new Set<{ resolve: () => void; reject: (error: Error) => void }>()
+	const markConnectionReady = () => {
+		connectionReady = true
+		for (const waiter of connectionReadyWaiters) {
+			waiter.resolve()
+		}
+
+		connectionReadyWaiters.clear()
+	}
+
+	const failConnectionReady = (error?: Error) => {
+		const reason = error || new Boom('Connection Closed', { statusCode: DisconnectReason.connectionClosed })
+		for (const waiter of connectionReadyWaiters) {
+			waiter.reject(reason)
+		}
+
+		connectionReadyWaiters.clear()
+	}
+
+	const waitForConnectionReady = () => {
+		if (connectionReady) {
+			return Promise.resolve()
+		}
+
+		if (closed) {
+			return Promise.reject(new Boom('Connection Closed', { statusCode: DisconnectReason.connectionClosed }))
+		}
+
+		return new Promise<void>((resolve, reject) => {
+			connectionReadyWaiters.add({ resolve, reject })
+		})
+	}
 
 	const socketEndHandlers: Array<(error: Error | undefined) => void | Promise<void>> = []
 
@@ -510,7 +605,10 @@ export const makeSocket = (config: SocketConfig) => {
 		const keyEnc = noise.processHandshake(handshake, creds.noiseKey)
 
 		let node: proto.IClientPayload
-		if (!creds.me) {
+		// requestPairingCode saves me + pairingCode before the phone has accepted the code: reconnecting before
+		// that must register again, a login for a device the server does not know yet is rejected
+		const pairingUnfinished = !creds.registered && Boolean(creds.me && creds.pairingCode)
+		if (!creds.me || pairingUnfinished) {
 			node = generateRegistrationNode(creds, config)
 			logger.info({ node }, 'not logged in, attempting registration...')
 		} else {
@@ -528,6 +626,7 @@ export const makeSocket = (config: SocketConfig) => {
 			}).finish()
 		)
 		await noise.finishInit()
+		markConnectionReady()
 		startKeepAliveRequest()
 	}
 
@@ -693,10 +792,12 @@ export const makeSocket = (config: SocketConfig) => {
 		}
 
 		closed = true
+		failConnectionReady(error)
 		logger.info({ trace: error?.stack }, error ? 'connection errored' : 'connection closed')
 
 		clearInterval(keepAliveReq)
 		clearTimeout(qrTimer)
+		refreshPairingQR = undefined
 		clearPendingPairing()
 
 		ws.removeAllListeners('close')
@@ -865,20 +966,15 @@ export const makeSocket = (config: SocketConfig) => {
 		}
 
 		// allow calling right after makeWASocket() without racing the websocket handshake
-		await waitForSocketOpen()
+		await waitForConnectionReady()
 
 		if (pendingPairing) {
 			logger.warn({ phoneNumber: pendingPairing.phoneNumber }, 'replacing a pairing code that was still pending')
 			clearPendingPairing()
 		}
 
-		const pairingWindowMs = 3 * 60_000
-		const guardTimer = setTimeout(() => {
-			logger.info({ phoneNumber: phone }, 'pairing code expired without being used')
-			pendingPairing = undefined
-		}, pairingWindowMs + PAIRING_RESPONSE_GRACE_MS)
-		guardTimer.unref?.()
-		pendingPairing = { phoneNumber: phone, expiresAt: Date.now() + pairingWindowMs, timer: guardTimer }
+		const previousPairingCode = authState.creds.pairingCode
+		const previousMe = authState.creds.me
 
 		authState.creds.pairingCode = pairingCode
 
@@ -887,60 +983,78 @@ export const makeSocket = (config: SocketConfig) => {
 			name: '~'
 		}
 		ev.emit('creds.update', authState.creds)
-		await sendNode({
-			tag: 'iq',
-			attrs: {
-				to: S_WHATSAPP_NET,
-				type: 'set',
-				id: generateMessageTag(),
-				xmlns: 'md'
-			},
-			content: [
-				{
-					tag: 'link_code_companion_reg',
-					attrs: {
-						jid: authState.creds.me.id,
-						stage: 'companion_hello',
+		try {
+			await sendNode({
+				tag: 'iq',
+				attrs: {
+					to: S_WHATSAPP_NET,
+					type: 'set',
+					id: generateMessageTag(),
+					xmlns: 'md'
+				},
+				content: [
+					{
+						tag: 'link_code_companion_reg',
+						attrs: {
+							jid: authState.creds.me.id,
+							stage: 'companion_hello',
 
-						should_show_push_notification: 'true'
-					},
-					content: [
-						{
-							tag: 'link_code_pairing_wrapped_companion_ephemeral_pub',
-							attrs: {},
-							content: await generatePairingKey()
+							should_show_push_notification: 'true'
 						},
-						{
-							tag: 'companion_server_auth_key_pub',
-							attrs: {},
-							content: authState.creds.noiseKey.public
-						},
-						{
-							tag: 'companion_platform_id',
-							attrs: {},
-							content: getCompanionPlatformId(browser)
-						},
-						{
-							tag: 'companion_platform_display',
-							attrs: {},
-							content: `${browser[1]} (${browser[0]})`
-						},
-						{
-							tag: 'link_code_pairing_nonce',
-							attrs: {},
-							content: '0'
-						}
-					]
-				}
-			]
-		})
-		return authState.creds.pairingCode
+						content: [
+							{
+								tag: 'link_code_pairing_wrapped_companion_ephemeral_pub',
+								attrs: {},
+								content: await generatePairingKey(pairingCode)
+							},
+							{
+								tag: 'companion_server_auth_key_pub',
+								attrs: {},
+								content: authState.creds.noiseKey.public
+							},
+							{
+								tag: 'companion_platform_id',
+								attrs: {},
+								content: getCompanionPlatformId(browser)
+							},
+							{
+								tag: 'companion_platform_display',
+								attrs: {},
+								content: `${browser[1]} (${browser[0]})`
+							},
+							{
+								tag: 'link_code_pairing_nonce',
+								attrs: {},
+								content: '0'
+							}
+						]
+					}
+				]
+			})
+		} catch (error) {
+			// the request never went out: do not leave a half-made pairing in the saved creds
+			authState.creds.pairingCode = previousPairingCode
+			authState.creds.me = previousMe
+			ev.emit('creds.update', authState.creds)
+			throw error
+		}
+
+		// the guard starts only once the request was sent, so a failed request never leaves one behind
+		const pairingWindowMs = 3 * 60_000
+		const guardTimer = setTimeout(() => {
+			logger.info({ phoneNumber: phone }, 'pairing code expired without being used')
+			pendingPairing = undefined
+		}, pairingWindowMs + PAIRING_RESPONSE_GRACE_MS)
+		guardTimer.unref?.()
+		pendingPairing = { phoneNumber: phone, expiresAt: Date.now() + pairingWindowMs, timer: guardTimer }
+
+		return pairingCode
 	}
 
-	async function generatePairingKey() {
+	async function generatePairingKey(pairingCode: string) {
 		const salt = randomBytes(32)
 		const randomIv = randomBytes(16)
-		const key = await derivePairingCodeKey(authState.creds.pairingCode!, salt)
+		const key = await derivePairingCodeKey(pairingCode, salt)
 		const ciphered = aesEncryptCTR(authState.creds.pairingEphemeralKeyPair.public, key, randomIv)
 		return Buffer.concat([salt, randomIv, ciphered])
 	}
@@ -996,7 +1110,19 @@ export const makeSocket = (config: SocketConfig) => {
 		const refNodes = getBinaryNodeChildren(pairDeviceNode, 'ref')
 		const noiseKeyB64 = Buffer.from(creds.noiseKey.public).toString('base64')
 		const identityKeyB64 = Buffer.from(creds.signedIdentityKey.public).toString('base64')
-		const advB64 = creds.advSecretKey
+
+		let currentRef: string | undefined
+		const renderQR = (ref: string) => {
+			// the adv secret is read at draw time, so a rotated secret shows up in the next QR
+			const qr = buildPairingQRData(ref, noiseKeyB64, identityKeyB64, creds.advSecretKey, browser)
+			ev.emit('connection.update', { qr })
+		}
+
+		refreshPairingQR = () => {
+			if (currentRef && ws.isOpen) {
+				renderQR(currentRef)
+			}
+		}
 
 		let qrMs = qrTimeout || 60_000 // time to let a QR live
 		const genPairQR = () => {
@@ -1010,10 +1136,8 @@ export const makeSocket = (config: SocketConfig) => {
 				return
 			}
 
-			const ref = (refNode.content as Buffer).toString('utf-8')
-			const qr = buildPairingQRData(ref, noiseKeyB64, identityKeyB64, advB64, browser)
-
-			ev.emit('connection.update', { qr })
+			currentRef = (refNode.content as Buffer).toString('utf-8')
+			renderQR(currentRef)
 
 			qrTimer = setTimeout(genPairQR, qrMs)
 			qrMs = qrTimeout || 20_000 // shorter subsequent qrs
@@ -1021,6 +1145,24 @@ export const makeSocket = (config: SocketConfig) => {
 
 		genPairQR()
 	})
+	// the server asks for a fresh registration while the QR is still on screen: new adv secret, same QR flow
+	ws.on('CB:notification,type:companion_reg_refresh', (node: BinaryNode) => {
+		if (!getBinaryNodeChild(node, 'companion_reg_refresh') && !getBinaryNodeChild(node, 'pair-device-rotate-qr')) {
+			logger.warn({ attrs: node.attrs }, 'companion_reg_refresh without an expected child, ignoring')
+			return
+		}
+
+		if (creds.me) {
+			logger.debug('ignoring companion_reg_refresh: pairing already completed or in progress')
+			return
+		}
+
+		creds.advSecretKey = randomBytes(32).toString('base64')
+		ev.emit('creds.update', { advSecretKey: creds.advSecretKey })
+		logger.info('rotated adv secret on companion_reg_refresh')
+		refreshPairingQR?.()
+	})
+
 	// device paired for the first time
 	// if device pairs successfully, the server asks to restart the connection
 	ws.on('CB:iq,,pair-success', async (stanza: BinaryNode) => {
@@ -1163,7 +1305,7 @@ export const makeSocket = (config: SocketConfig) => {
 	ev.on('creds.update', update => {
 		const name = update.me?.name
 		// if name has just been received
-		if (creds.me?.name !== name) {
+		if (typeof name === 'string' && creds.me?.name !== name) {
 			logger.debug({ name }, 'updated pushName')
 			sendNode({
 				tag: 'presence',
@@ -1299,6 +1441,8 @@ export const makeSocket = (config: SocketConfig) => {
 		onWhatsApp,
 		onWhatsAppUsername,
 		getUsernames,
+		getLIDForUsername,
+		getUsernameForLID,
 		fetchAccountReachoutTimelock,
 		fetchNewChatMessageCap
 	}
